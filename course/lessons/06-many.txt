@@ -1,0 +1,305 @@
+=== co-1 | Vec, and what things cost
+goal: Use the list you'll use most, and know which operations are slow.
+--- say
+`Vec<T>` is the list you will reach for nine times out of ten. Its items sit side by side in one heap block, and that is what processors like best.
+--- code
+fn main() {
+    let mut v = vec![5, 3, 8];
+    v.push(1);
+    v.sort();
+    println!("{v:?} has {} items", v.len());
+    println!("{:?} {:?}", v.first(), v.get(10));
+    v.retain(|n| *n > 2);              // keep only these
+    println!("{v:?}, last out: {:?}", v.pop());
+}
+--- say
+There are three ways to walk through one. They are the three you know: borrow, borrow exclusively, take.
+
+- `for x in &v` looks at each item
+- `for x in &mut v` may change each item
+- `for x in v` uses the list up
+--- predict | vec
+fn main() {
+    let mut v = vec![1, 2, 3];
+    for n in &mut v {
+        *n *= 10;
+    }
+    let mut sum = 0;
+    for n in &v {
+        sum += n;
+    }
+    println!("{sum} {}", v.len());
+}
+?? What does this print?
+* 60 3
+- 6 3 :: The first loop changed the items in place.
+- It's rejected :: The two loops borrow one after the other, not at the same time.
+>>> why
+Exclusive for the first loop, shared for the second, and `v` is still there at the end.
+--- verdict | vec
+fn main() {
+    let words = vec![String::from("a"), String::from("b")];
+    let first = words[0];
+    println!("{first}");
+}
+= E0507
+>>> why
+Taking an item out by its index would leave a hole in the list. Borrow it with `&words[0]`, clone it, or use a method that closes the gap, like `remove` or `swap_remove`.
+--- say
+# Cheap and dear
+Side by side has a price. To insert at the front, every other item has to move along. To *find* something in an unsorted list, you look at each item in turn.
+
+- end of the list: `push`, `pop`, instant
+- by position: `v[i]`, instant
+- front or middle: `insert`, `remove`, every later item moves
+- searching: `contains`, looks at every item
+--- predict | costs
+?? A program calls `v.remove(0)` in a loop to handle 100,000 waiting jobs in order. It is slow. Why?
+* Each call moves all remaining items one place along
+- `remove` allocates new memory each time :: It works inside the buffer it has.
+- `Vec` is slow in general :: It is the fastest list there is for most uses.
+>>> why
+About five billion moves in total. `VecDeque` is a list made for taking from the front: use `pop_front()`. The code barely changes.
+--- task | vec | Clean the readings
+A sensor gives a list of numbers. In place, without building a new list: throw away everything negative, then sort the rest from small to large, then remove repeats.
+>>> code
+fn clean(v: &mut Vec<i32>) {
+}
+
+fn main() {
+    let mut v = vec![4, -1, 9, 4, 0];
+    clean(&mut v);
+    println!("{v:?}");
+}
+>>> tests
+#[test] fn all_three_steps() { let mut v = vec![4, -1, 9, 4, 0]; clean(&mut v); assert_eq!(v, [0, 4, 9]); }
+#[test] fn repeats_that_are_far_apart() { let mut v = vec![2, 1, 2, 1, 2]; clean(&mut v); assert_eq!(v, [1, 2]); }
+#[test] fn nothing_left() { let mut v = vec![-1, -2]; clean(&mut v); assert!(v.is_empty()); }
+>>> hints
+- `retain` keeps the items that pass a test.
+- `dedup` removes neighbours that are equal, so sort first.
+>>> solution
+fn clean(v: &mut Vec<i32>) {
+    v.retain(|n| *n >= 0);
+    v.sort();
+    v.dedup();
+}
+
+fn main() {
+    let mut v = vec![4, -1, 9, 4, 0];
+    clean(&mut v);
+    println!("{v:?}");
+}
+
+=== co-2 | Text is not a list of letters
+goal: Work with real text in any language without panicking.
+--- say
+Rust text is UTF-8. An English letter takes one byte. An `é` takes two, a 菌 three, and a 🍄 four. So "the third letter" isn't at a fixed place, and Rust refuses to pretend otherwise.
+--- scene | utf8
+Type anything, and tap a byte to cut there.
+--- verdict | string
+fn main() {
+    let s = String::from("hello");
+    println!("{}", s[0]);
+}
+= E0277
+>>> why
+Did you want a byte, a character, or a piece of text? In most languages `s[0]` picks one for you, and breaks on the first name with an accent. Say it instead: `s.as_bytes()[0]`, `s.chars().next()` or `&s[0..1]`.
+--- predict | string
+fn main() {
+    let s = "né";
+    println!("{} {}", s.len(), s.chars().count());
+}
+?? What does this print?
+* 3 2
+- 2 2 :: `len` counts bytes, and `é` takes two.
+- 2 3 :: The other way round.
+>>> why
+`len()` is instant, because the size is stored. `chars().count()` has to walk through the text.
+--- code
+fn main() {
+    let line = "  Agaric, Bolete ,Chanterelle ";
+    let names: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
+    println!("{names:?}");
+
+    let s = "key=value=more";
+    println!("{:?}", s.split_once('='));
+    println!("{:?}", s.find('v'));
+    println!("{}", s.replace("=", " is "));
+
+    let mut out = String::new();
+    for (i, n) in names.iter().enumerate() {
+        if i > 0 { out.push_str(" and "); }
+        out.push_str(n);
+    }
+    println!("{out}, or simply {}", names.join(" and "));
+}
+--- say
+Splitting and trimming copy nothing. They give you `&str` views into the original. Only `replace`, `to_uppercase`, `join` and `format!` make new text, because the result doesn't exist anywhere yet.
+--- predict | string
+?? Which of these asks the heap for memory?
+* `name.to_uppercase()`
+- `name.trim()` :: The result is a part of `name`, so a view is enough.
+- `name.split(',')` :: Each piece is a view.
+>>> why
+A useful question for any text function: could the answer be a piece of what I already have? If so, it is probably free.
+--- task | string | Title case
+Make the first letter of each word a capital and the rest small. Words are separated by one space. Accented letters must work.
+>>> code
+fn title(s: &str) -> String {
+    s.to_string()
+}
+
+fn main() {
+    println!("{}", title("the éTUDE of rust"));
+}
+>>> tests
+#[test] fn plain_words() { assert_eq!(title("the end"), "The End"); }
+#[test] fn mixed_letters() { assert_eq!(title("hELLO wORLD"), "Hello World"); }
+#[test] fn accents() { assert_eq!(title("éTUDE"), "Étude"); }
+#[test] fn nothing() { assert_eq!(title(""), ""); }
+>>> hints
+- For each word: `let mut cs = word.chars();`, then `cs.next()` is the first character, and `cs.as_str()` is what's left.
+- `c.to_uppercase()` can give more than one character (German ß becomes SS). `.to_string()` puts them together.
+- Collect the finished words in a `Vec<String>` and `join(" ")` them.
+>>> solution
+fn title(s: &str) -> String {
+    let mut words = Vec::new();
+    for word in s.split(' ') {
+        let mut chars = word.chars();
+        let done = match chars.next() {
+            Some(first) => first.to_uppercase().to_string() + &chars.as_str().to_lowercase(),
+            None => String::new(),
+        };
+        words.push(done);
+    }
+    words.join(" ")
+}
+
+fn main() {
+    println!("{}", title("the éTUDE of rust"));
+}
+
+=== co-3 | Maps
+goal: Look things up by key, and count things elegantly.
+--- say
+A `HashMap<K, V>` finds a value by its key, in about the same time whether it holds ten entries or ten million.
+--- code
+use std::collections::HashMap;
+
+fn main() {
+    let mut stock = HashMap::new();
+    stock.insert("morel", 4);
+    stock.insert("truffle", 1);
+
+    println!("{:?}", stock.get("morel"));
+    println!("{:?}", stock.get("button"));
+    if let Some(n) = stock.get_mut("truffle") {
+        *n += 5;
+    }
+    println!("{}", stock["truffle"]);
+}
+--- say
+# The entry
+"Add one to this key's count, starting from zero if it's new" is so common that it has its own tool. `entry` finds the place for a key, whether or not something is there.
+--- code
+use std::collections::HashMap;
+
+fn main() {
+    let mut count = HashMap::new();
+    for word in "the cap the stem the gills".split(' ') {
+        *count.entry(word).or_insert(0) += 1;
+    }
+    let mut list: Vec<_> = count.into_iter().collect();
+    list.sort_by_key(|(word, n)| (std::cmp::Reverse(*n), *word));
+    println!("{list:?}");
+}
+--- predict | map
+use std::collections::HashMap;
+
+fn main() {
+    let mut m: HashMap<char, Vec<&str>> = HashMap::new();
+    for w in ["ant", "bee", "ape"] {
+        let first = w.chars().next().unwrap();
+        m.entry(first).or_default().push(w);
+    }
+    println!("{:?} {}", m[&'a'], m.len());
+}
+?? `or_default` starts a new key off with an empty `Vec`. What does this print?
+* ["ant", "ape"] 2
+- ["ape"] 2 :: The second time, the `Vec` was already there, and `push` added to it.
+- ["ant", "ape"] 3 :: There are two different first letters.
+>>> why
+This is how you *group* things: one line, and one search per item.
+--- verdict | map
+use std::collections::HashMap;
+
+fn main() {
+    let mut owners = HashMap::new();
+    let name = String::from("Ada");
+    owners.insert(name, 1815);
+    println!("{name}");
+}
+= E0382
+>>> why
+The map owns its keys, so `insert` took the name. If you need it afterwards, insert a clone, or let the map hold `&str` keys borrowed from something that outlives it.
+--- predict | map
+?? You print a `HashMap` twice, in two runs of the program. The order of the entries…
+* can be different each time
+- is the order of insertion :: `HashMap` doesn't remember that.
+- is sorted by key :: That is `BTreeMap`.
+>>> why
+The order is scrambled on purpose, so that nobody can slow your program down with cleverly chosen keys. When order matters, use a `BTreeMap`, which stays sorted, or sort at the end.
+--- say
+# Choosing
+- a list: `Vec`
+- a queue: `VecDeque`
+- find by key: `HashMap`; in sorted order, `BTreeMap`
+- "have I seen this before?": `HashSet`
+- always the largest next: `BinaryHeap`
+
+When in doubt, start with a `Vec`. With a few dozen items it often beats everything else.
+--- task | costs | Two that add up
+Return the positions of two *different* items that add up to `target`, the earlier one first, or `None`. Make it look at each item only once: the last check uses 200,000 numbers.
+>>> code
+fn pair(v: &[i64], target: i64) -> Option<(usize, usize)> {
+    for i in 0..v.len() {
+        for j in i + 1..v.len() {
+            if v[i] + v[j] == target {
+                return Some((i, j));
+            }
+        }
+    }
+    None
+}
+
+fn main() {
+    println!("{:?}", pair(&[2, 7, 11, 15], 9));
+}
+>>> tests
+#[test] fn finds_a_pair() { assert_eq!(pair(&[2, 7, 11, 15], 9), Some((0, 1))); }
+#[test] fn not_the_same_item_twice() { assert_eq!(pair(&[4, 1], 8), None); assert_eq!(pair(&[4, 4], 8), Some((0, 1))); }
+#[test] fn no_pair() { assert_eq!(pair(&[1, 2], 100), None); }
+#[test] fn fast_on_a_long_list() { let v: Vec<i64> = (0..200_000).collect(); let t = std::time::Instant::now(); assert_eq!(pair(&v, -1), None); assert!(t.elapsed().as_millis() < 1500, "too slow: it compares every item with every other"); }
+>>> hints
+- When you are at an item `x`, what other number do you need? Has it gone past already?
+- Keep a `HashMap` from number to position. Look for `target - x` before adding `x`.
+>>> solution
+use std::collections::HashMap;
+
+fn pair(v: &[i64], target: i64) -> Option<(usize, usize)> {
+    let mut seen = HashMap::new();
+    for (i, x) in v.iter().enumerate() {
+        if let Some(&j) = seen.get(&(target - x)) {
+            return Some((j, i));
+        }
+        seen.insert(*x, i);
+    }
+    None
+}
+
+fn main() {
+    println!("{:?}", pair(&[2, 7, 11, 15], 9));
+}
+>>> why
+Twenty billion comparisons became two hundred thousand lookups. No clever tuning gets you a factor like that. Choosing the right structure does.

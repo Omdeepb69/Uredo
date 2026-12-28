@@ -1,0 +1,618 @@
+=== gr-1 | Telling a computer something
+goal: Run a program, change it, and know what each mark in it is for.
+--- say
+A program is a list of instructions, carried out from top to bottom. Here is a complete one. Press **Run**. The real Rust compiler, `rustc`, will translate it into something your phone's processor understands, and then your phone will do it.
+--- code
+fn main() {
+    println!("Hello.");
+    println!("I am a program.");
+}
+--- say
+`fn main()` marks where every Rust program begins. The braces `{ }` hold the instructions that belong to it.
+
+Each instruction here ends with a semicolon, like a full stop. `println!` prints one line of text, and text goes between double quotes.
+--- predict | print
+fn main() {
+    println!("one");
+    println!("three");
+    println!("two");
+}
+?? What does this print?
+* one ⏎ three ⏎ two
+- one ⏎ two ⏎ three :: The computer doesn't know what the words mean. It follows the order you wrote.
+- one three two :: Each `println!` ends its line, so these land on three lines.
+>>> why
+Top to bottom, exactly as written. A computer never guesses what you meant. That is annoying for a week and then becomes the most comforting thing about it.
+--- say
+A line can have holes in it. `{}` is a hole, and the value after the comma fills it.
+--- code
+fn main() {
+    println!("I have {} apples", 3);
+    println!("{} plus {} is {}", 2, 5, 2 + 5);
+}
+--- fill | print
+ask: Make it print `7 days in 1 week`.
+out: 7 days in 1 week
+chips: "{} days" | [] | 1 + 7
+fn main() {
+    println!(⟦"{} days in {} week"⟧, ⟦7⟧, ⟦1⟧);
+}
+>>> why
+Two holes, two values, filled from left to right. If the counts don't match, `rustc` refuses to build the program at all.
+--- say
+# Notes to people
+Anything after `//` is ignored by the compiler. It is for whoever reads the code next, which is usually you.
+--- task | print | A small label
+Print these three lines exactly:
+
+```
+Uredo
+  since 2026
+100% rust```
+
+The middle line starts with two spaces.
+>>> code
+fn main() {
+    // your lines go here
+}
+>>> out
+Uredo
+  since 2026
+100% rust
+>>> hints
+- One `println!` for each line, each ending with a semicolon.
+- Spaces inside the quotes are printed exactly as you type them.
+>>> solution
+fn main() {
+    println!("Uredo");
+    println!("  since 2026");
+    println!("100% rust");
+}
+>>> why
+You wrote a program, a compiler checked it, and a processor ran it. Everything from here on is more of the same with better words.
+
+=== gr-2 | Names for values
+goal: Give a value a name, and decide whether it may change.
+--- say
+`let` gives a value a name, so you can use it again without repeating it.
+--- code
+fn main() {
+    let width = 4;
+    let height = 6;
+    println!("area: {}", width * height);
+    println!("a name works inside the hole too: {width}");
+}
+--- say
+In Rust a name keeps its value for good unless you say otherwise. To allow changes, write `mut`, short for *mutable*. Then `=` replaces the value.
+--- lens
+Step through this with the arrows. The box is the program's memory. Watch `score`.
+???
+fn main() {
+    let mut score = 10;
+    let bonus = 5;
+    score = score + bonus;
+    score += 1;
+    println!("{score}");
+}
+>>> line 2
+`score` now has a place in memory, and 10 is in it.
+>>> line 4
+The right side was worked out first: 10 + 5. Then the result replaced what was in `score`.
+>>> line 5
+`+=` is a shorter way to write the same thing.
+--- verdict | bind
+fn main() {
+    let lives = 3;
+    lives = 2;
+    println!("{lives}");
+}
+= E0384
+>>> why
+`lives` was declared without `mut`. This seems strict, but look at what you gain: when you read `let` without `mut`, you know that value is the same everywhere below. Most values never change, so the ones that do stand out.
+--- predict | bind
+fn main() {
+    let mut x = 5;
+    let y = x;
+    x = 9;
+    println!("{x} {y}");
+}
+?? What does this print?
+* 9 5
+- 9 9 :: `y` was given the number 5. It isn't connected to `x`.
+- 5 5 :: `x` did change, on line 4.
+>>> why
+`let y = x` copied the number that was in `x` at that moment. A name is not a formula that keeps updating. It is a place with a value in it.
+--- say
+# Using a name twice
+You may `let` the same name again. This is a **new** variable that hides the old one. It is called *shadowing*, and it is handy when a value goes through stages.
+--- code
+fn main() {
+    let input = "  42 ";
+    let input = input.trim();      // text without the spaces
+    println!("[{input}]");
+}
+--- predict | shadow
+fn main() {
+    let n = 1;
+    let n = n + 1;
+    {
+        let n = n * 10;
+        println!("{n}");
+    }
+    println!("{n}");
+}
+?? What does this print?
+* 20 ⏎ 2
+- 20 ⏎ 20 :: The inner `n` lives only between the inner braces.
+- 10 ⏎ 1 :: Each `let` uses the newest `n` above it, which was 2.
+>>> why
+Braces make a *scope*. A name made inside a scope disappears at its closing brace, and the outer `n` is visible again, untouched. Scopes will matter a great deal soon.
+--- task | bind | Coins
+A purse has `coins`. Find 12 more, then spend 30. Print the total after each change, so the output is:
+
+```
+50
+62
+32```
+>>> code
+fn main() {
+    let coins = 50;
+    println!("{coins}");
+}
+>>> out
+50
+62
+32
+>>> hints
+- `coins` has to be allowed to change.
+- `coins += 12;` adds. There is a `-=` as well.
+>>> solution
+fn main() {
+    let mut coins = 50;
+    println!("{coins}");
+    coins += 12;
+    println!("{coins}");
+    coins -= 30;
+    println!("{coins}");
+}
+
+=== gr-3 | Kinds of values
+goal: Know the basic types, and what happens at their edges.
+--- say
+Every value has a *type*, which says what it is and how much room it takes. Rust usually works the type out. You can also write it, after a colon.
+--- code
+fn main() {
+    let age: u32 = 31;          // a whole number, never negative
+    let depth: i32 = -40;       // a whole number, either sign
+    let price: f64 = 9.75;      // a number with a fraction
+    let open: bool = true;      // true or false
+    let grade: char = 'A';      // a single character, in single quotes
+    println!("{age} {depth} {price} {open} {grade}");
+}
+--- say
+The letter says what kind: `u` is *unsigned*, never below zero; `i` is signed; `f` has a fraction. The number is how many bits it uses. More bits hold bigger numbers.
+
+When you don't choose, whole numbers are `i32` and fractions are `f64`. Those are good choices. Sizes and positions use `usize`.
+--- scene | bits
+Why does the size matter? Because a number type can run out of room.
+--- predict | nums
+?? A `u8` holds 0 to 255. In a normal debug run, what does `255 + 1` do when the 255 was read from a sensor?
+* The program panics: it stops with a clear message
+- It becomes 0 :: That is what C does, silently. In an optimised Rust build it wraps too, unless you ask otherwise, so don't rely on either: say which one you want.
+- It becomes 256 :: There is no room for 256 in eight bits.
+>>> why
+Rust treats it as a bug and stops. When you *want* some other behaviour, you name it: `wrapping_add`, `saturating_add` or `checked_add`. The next reader then knows it was on purpose.
+--- predict | nums
+fn main() {
+    println!("{} {}", 7 / 2, 7 % 2);
+}
+?? What does this print?
+* 3 1
+- 3.5 1 :: Both sides are whole numbers, so the answer is a whole number.
+- 4 1 :: Whole-number division drops the fraction. It doesn't round.
+>>> why
+Dividing whole numbers throws away the fraction, and `%` gives you what was left over. Write `7.0 / 2.0` if you want 3.5.
+--- verdict | nums
+fn main() {
+    let count = 3;
+    let price = 2.5;
+    println!("{}", count * price);
+}
+= E0277
+>>> why
+Rust won't quietly convert between types, not even from a whole number to a fraction. You say it: `count as f64 * price`. Silent conversions have crashed rockets, so Rust makes each one visible.
+--- task | nums | Split the bill
+Three friends share a bill of `100` cents. Print how many whole cents each pays, then how many are left over:
+
+```
+33
+1```
+
+Then, on a third line, print the exact share using `f64`, with two decimals. `{:.2}` is a hole that shows two decimals.
+
+```
+33.33```
+>>> code
+fn main() {
+    let bill = 100;
+    let friends = 3;
+}
+>>> out
+33
+1
+33.33
+>>> hints
+- `/` for the whole part, `%` for the remainder.
+- `bill as f64` turns the whole number into a fraction type. Both sides must be `f64`.
+>>> solution
+fn main() {
+    let bill = 100;
+    let friends = 3;
+    println!("{}", bill / friends);
+    println!("{}", bill % friends);
+    println!("{:.2}", bill as f64 / friends as f64);
+}
+
+=== gr-4 | Functions
+goal: Name a piece of work, give it inputs, and get an answer back.
+--- say
+A function is a named piece of work. You write it once and *call* it whenever you need it. Its inputs are called *parameters*, and each must state its type. `->` states what comes back.
+--- lens
+Watch the stack. Each call gets a *frame* of its own, and loses it when it returns.
+???
+fn double(n: i32) -> i32 {
+    n * 2
+}
+
+fn main() {
+    let a = double(4);
+    let b = double(a);
+    println!("{b}");
+}
+>>> line 6
+`double` ran in a frame of its own. Its `n` existed only while it ran. The answer came back and landed in `a`.
+--- say
+# No semicolon
+Look at `n * 2` again. It has no semicolon. In Rust, the last line of a block, written without one, is the block's **value**. For a function, that is what it returns.
+
+Put a semicolon there and you turn the value into a plain instruction with nothing to give back.
+--- verdict | expr
+fn triple(n: i32) -> i32 {
+    n * 3;
+}
+= E0308
+>>> why
+The semicolon threw the answer away. The function promised an `i32` and now gives back `()`, pronounced *unit*, which means "nothing in particular". This is the most common slip in a first week of Rust, and `rustc` points straight at the semicolon.
+--- say
+The same idea works for any pair of braces. Things that produce a value are *expressions*, and nearly everything in Rust is one.
+--- predict | expr
+fn main() {
+    let total = {
+        let price = 20;
+        let tax = 2;
+        price + tax
+    };
+    println!("{total}");
+}
+?? What does this print?
+* 22
+- 20 :: The block's value is its last line.
+- It prints nothing :: The block has a value, because its last line has no semicolon.
+>>> why
+The block did its private work, handed out its last line, and its inner names disappeared.
+--- order | func
+Build a program that prints `25`.
+???
+fn square(n: i32) -> i32 {
+    n * n
+}
+fn main() {
+    let side = 5;
+    println!("{}", square(side));
+}
+>>> decoys
+    n * n;
+fn square(n) {
+>>> why
+Parameters always carry a type, and the answer has no semicolon.
+--- task | func | Heat
+Write `to_fahrenheit`, which takes degrees Celsius as an `f64` and returns Fahrenheit. The rule: multiply by 1.8, then add 32.
+
+The checks call your function directly.
+>>> code
+fn to_fahrenheit(c: f64) -> f64 {
+    0.0
+}
+
+fn main() {
+    println!("{}", to_fahrenheit(20.0));
+}
+>>> tests
+#[test] fn water_freezes_at_32() { assert_eq!(to_fahrenheit(0.0), 32.0); }
+#[test] fn water_boils_at_212() { assert_eq!(to_fahrenheit(100.0), 212.0); }
+#[test] fn the_scales_meet_at_minus_40() { assert!((to_fahrenheit(-40.0) + 40.0).abs() < 1e-9); }
+>>> hints
+- Replace `0.0` with the calculation. Leave the semicolon off.
+- `32.0`, not `32`: both sides must be `f64`.
+>>> solution
+fn to_fahrenheit(c: f64) -> f64 {
+    c * 1.8 + 32.0
+}
+
+fn main() {
+    println!("{}", to_fahrenheit(20.0));
+}
+
+=== gr-5 | Decisions
+goal: Make a program choose.
+--- say
+`if` runs a block only when its condition is `true`. `else` covers the other case, and you can chain them.
+--- code
+fn main() {
+    let t = 17;
+    if t < 10 {
+        println!("cold");
+    } else if t < 25 {
+        println!("pleasant");
+    } else {
+        println!("hot");
+    }
+}
+--- say
+Conditions compare: `==` equal, `!=` different, `<`, `<=`, `>`, `>=`. Join them with `&&` for *and*, `||` for *or*, and turn one round with `!`.
+
+`if` is an expression as well, so it can give back a value. You will see this constantly in real Rust.
+--- predict | cond
+fn main() {
+    let n = 7;
+    let kind = if n % 2 == 0 { "even" } else { "odd" };
+    println!("{kind}");
+}
+?? What does this print?
+* odd
+- even :: 7 divided by 2 leaves 1, and 1 is not 0.
+- 1 :: `kind` gets one of the two texts, not the remainder.
+>>> why
+`n % 2 == 0` is the usual way to ask whether something divides evenly. The chosen block's value landed in `kind`.
+--- verdict | cond
+fn main() {
+    let open = true;
+    let label = if open { "open" } else { 0 };
+    println!("{label}");
+}
+= E0308
+>>> why
+`label` must have one type, decided before the program runs. It can't be text on some days and a number on others.
+--- verdict | cond
+fn main() {
+    let n = 3;
+    if n {
+        println!("n is something");
+    }
+}
+= E0308
+>>> why
+In some languages any number counts as true or false. Rust asks you to say what you mean: `if n != 0`.
+--- fill | cond
+ask: Print `big` when `n` is over 100, `small` when it is below 10, and `middling` otherwise.
+out: middling
+chips: if | n < 100 | = | println!
+fn main() {
+    let n = 40;
+    let size = if ⟦n > 100⟧ {
+        "big"
+    } ⟦else if⟧ ⟦n < 10⟧ {
+        "small"
+    } ⟦else⟧ {
+        "middling"
+    };
+    println!("{size}");
+}
+>>> why
+The tests are tried in order, and the first that is true wins. The semicolon after the last brace ends the `let`.
+--- task | cond | Leap years
+A year is a leap year when it divides by 4. But not when it divides by 100. Except when it divides by 400, then it is one after all.
+
+Write `is_leap`.
+>>> code
+fn is_leap(year: u32) -> bool {
+    year % 4 == 0
+}
+
+fn main() {
+    println!("{}", is_leap(2024));
+}
+>>> tests
+#[test] fn an_ordinary_leap_year() { assert!(is_leap(2024)); }
+#[test] fn an_ordinary_year() { assert!(!is_leap(2023)); }
+#[test] fn centuries_are_not() { assert!(!is_leap(1900)); }
+#[test] fn except_every_fourth_century() { assert!(is_leap(2000)); }
+>>> hints
+- Say the rule aloud with "and" and "or": by 4 **and** not by 100, **or** by 400.
+- `a && !b || c` reads just like that. `&&` is worked out before `||`.
+>>> solution
+fn is_leap(year: u32) -> bool {
+    year % 4 == 0 && year % 100 != 0 || year % 400 == 0
+}
+
+fn main() {
+    println!("{}", is_leap(2024));
+}
+>>> why
+If you wrote it as a chain of `if`s, that is right as well. When every branch just gives `true` or `false`, the condition itself is the answer.
+
+=== gr-6 | Doing it again
+goal: Repeat work with for, while and loop, and choose between them.
+--- say
+`for` walks through a sequence and gives you one item at a time. `1..4` is a *range*: it starts at 1 and stops **before** 4. `1..=4` includes the 4.
+--- lens
+???
+fn main() {
+    let mut sum = 0;
+    for n in 1..=4 {
+        sum += n;
+    }
+    println!("{sum}");
+}
+>>> line 4
+A new `n` each time round, added to the same `sum`.
+--- predict | loop
+fn main() {
+    for i in 0..3 {
+        print!("{i} ");
+    }
+}
+?? What does this print? (`print!` doesn't end the line.)
+* 0 1 2
+- 0 1 2 3 :: `0..3` stops before 3.
+- 1 2 3 :: It starts at the first number, 0.
+>>> why
+Three items: 0, 1 and 2. Leaving out the end looks odd until you notice that `0..n` always gives exactly `n` items.
+--- say
+`while` repeats as long as something is true, for when you don't know how many rounds it will take. `loop` repeats for ever, until `break`.
+--- code
+fn main() {
+    let mut n = 27;
+    let mut steps = 0;
+    while n != 1 {
+        n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 };
+        steps += 1;
+    }
+    println!("{steps} steps");
+
+    let mut size = 1;
+    let first = loop {
+        size *= 2;
+        if size > 1000 { break size; }   // break can carry a value out
+    };
+    println!("{first}");
+}
+--- predict | loop
+fn main() {
+    for n in 1..10 {
+        if n % 2 == 0 { continue; }
+        if n > 6 { break; }
+        print!("{n} ");
+    }
+}
+?? `continue` skips to the next round, and `break` leaves the loop. What does this print?
+* 1 3 5
+- 1 3 5 7 :: At 7 the `break` comes before the `print!`.
+- 2 4 6 :: `continue` skips the even ones.
+>>> why
+Even numbers are skipped. 7 is odd, but it is over 6, so the loop ends before printing it.
+--- say
+# Which one?
+- `for` when there is a sequence. This is nearly always.
+- `while` when you are waiting for a condition.
+- `loop` when the way out is somewhere in the middle.
+--- task | loop | Fizz, buzz
+Write `line(n)`, which returns the text for one number: `"fizz"` if it divides by 3, `"buzz"` if by 5, `"fizzbuzz"` if by both, and the number itself otherwise.
+
+`String` is the type for text a program makes while running. `format!` works like `println!`, but gives you the `String` instead of printing it.
+>>> code
+fn line(n: u32) -> String {
+    format!("{n}")
+}
+
+fn main() {
+    for n in 1..=15 {
+        println!("{}", line(n));
+    }
+}
+>>> tests
+#[test] fn plain_numbers() { assert_eq!(line(1), "1"); assert_eq!(line(98), "98"); }
+#[test] fn threes() { assert_eq!(line(9), "fizz"); }
+#[test] fn fives() { assert_eq!(line(20), "buzz"); }
+#[test] fn both() { assert_eq!(line(15), "fizzbuzz"); assert_eq!(line(45), "fizzbuzz"); }
+>>> hints
+- Test for "both" first. If you test for 3 first, 15 never gets any further.
+- Every branch must give a `String`: `format!("fizz")` works, and so does `"fizz".to_string()`.
+>>> solution
+fn line(n: u32) -> String {
+    if n % 15 == 0 {
+        format!("fizzbuzz")
+    } else if n % 3 == 0 {
+        format!("fizz")
+    } else if n % 5 == 0 {
+        format!("buzz")
+    } else {
+        format!("{n}")
+    }
+}
+
+fn main() {
+    for n in 1..=15 {
+        println!("{}", line(n));
+    }
+}
+
+=== gr-7 | The compiler is on your side
+goal: Read an error message calmly and get what you need from it.
+--- say
+You will see thousands of compiler errors. So does everyone who writes Rust for a living. A `rustc` error isn't a mark against you. It is a colleague who has read every line and noticed something before your users did.
+
+Every message has the same parts:
+
+- a **code**, like `E0308`, naming the kind of problem
+- the **place**, underlined, with a short label
+- sometimes a **second place**, showing the other half of the story
+- often a **suggestion**
+--- say
+Read the underlined label first, not the headline. The label is about *your* code. In this app you can also ask for more, one step at a time: what happened, why Rust insists, a question to think about. Try to answer the question before you ask for directions.
+--- verdict | diag
+fn main() {
+    let total = add(2, 3)
+    println!("{total}");
+}
+
+fn add(a: i32, b: i32) -> i32 { a + b }
+= nocode
+>>> why
+A missing semicolon at the end of line 2. Look at where the message points: often the mistake is at the *end of the line before* the one that surprised the compiler.
+--- verdict | diag
+fn main() {
+    let count = 5;
+    println!("{cuont}");
+}
+= E0425
+>>> why
+"Cannot find value in this scope" means one of three things: a typo, a name from a scope that has closed, or something you haven't imported.
+--- predict | diag
+?? A program gives you 14 errors. What do you do?
+* Fix the first one and compile again
+- Fix all 14, starting from the bottom :: Many of them may be echoes of the first.
+- Undo your last hour of work :: The messages are more useful than a clean start.
+>>> why
+One missing brace can confuse everything after it. Fix the first, compile, and the list often collapses. Professionals work this way too: change a little, compile, listen.
+--- task | diag | Three small wounds
+This program has three mistakes. Don't hunt by eye. Press **Check**, read the first message, fix it, and go again.
+
+It should print `area 12`.
+>>> code
+fn area(w: i32, h: i32) -> i32 {
+    w * h;
+}
+
+fn main() {
+    let width = 3;
+    width = 4;
+    println!("area {}", area(width, higth));
+}
+>>> out
+area 12
+>>> hints
+- Each round, look only at the first message.
+- There is no variable for the height at all. What must it be, to give 12?
+>>> solution
+fn area(w: i32, h: i32) -> i32 {
+    w * h
+}
+
+fn main() {
+    let mut width = 3;
+    width = 4;
+    println!("area {}", area(width, 3));
+}
+>>> why
+That is the rhythm of writing Rust: small change, compile, read, fix. You now know enough to write real programs. Next comes the idea that makes Rust different from everything before it.

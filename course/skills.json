@@ -1,0 +1,12 @@
+{"print":"Statements and printing","bind":"Names and mutability","shadow":"Shadowing","nums":"Number types","func":"Functions","expr":"Expressions","cond":"Decisions","loop":"Loops","diag":"Reading rustc",
+"heap":"Stack and heap","drop":"Scope and drop","move":"Moves","movefn":"Moves into functions","copy":"Copy and Clone",
+"shared":"Shared borrows","excl":"Exclusive borrows","alias":"The aliasing rule","nll":"How long a borrow lasts","slice":"Slices","dangle":"No dangling",
+"struct":"Structs","method":"Methods and self","enum":"Enums","match":"Matching","option":"Option","pattern":"Patterns",
+"panic":"Panic or Result","question":"The ? operator","errtype":"Error types","combin":"Working inside Option and Result",
+"vec":"Vec","string":"Strings and UTF-8","map":"Maps","costs":"What operations cost",
+"trait":"Traits","generic":"Generics and bounds","dyn":"Static and dynamic dispatch","std":"The standard traits","life":"Lifetimes","lifestruct":"Structs that borrow","assoc":"Associated types",
+"closure":"Closures","fntrait":"Fn, FnMut, FnOnce","lazy":"Laziness","adapt":"Adaptors and collect","iterimpl":"Your own iterator",
+"box":"Box and recursion","rc":"Rc","refcell":"Interior mutability","weak":"Cycles and Weak","raii":"Drop as a tool",
+"thread":"Threads","send":"Send and Sync","mutex":"Mutex and Arc","channel":"Channels","atomic":"Atomics","future":"Futures","asyncuse":"Structuring async code",
+"module":"Modules and visibility","cargo":"Cargo and crates","test":"Testing","api":"API design","typestate":"Types as guard rails","idiom":"Idiom","measure":"Measuring","perf":"Making it fast",
+"layout":"Memory layout","unsafe":"The unsafe contract","rawptr":"Raw pointers","ffi":"Talking to C","macro":"Macros"}

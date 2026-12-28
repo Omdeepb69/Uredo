@@ -1,0 +1,14 @@
+[
+{"id":"gr","word":"First words","line":"What a program is, and how to read one.","able":"write small programs from nothing: values, decisions, loops and functions"},
+{"id":"ow","word":"Ownership","line":"Who is responsible for a value, and when it goes away.","able":"say who owns every value in a program, and when its memory is freed"},
+{"id":"bo","word":"Borrowing","line":"Using a value without taking it.","able":"lend values out safely, and predict what the borrow checker will say"},
+{"id":"sh","word":"Shapes","line":"Making types that say what you mean.","able":"model a problem with structs and enums so that wrong states can't be written down"},
+{"id":"fa","word":"Failure","line":"Errors are values. Handle them like values.","able":"write code that fails clearly and lets its caller decide what to do"},
+{"id":"co","word":"Many things","line":"Lists, text and maps, and what they cost.","able":"pick the right collection and work through real text"},
+{"id":"tr","word":"Traits","line":"Saying what a type can do, not what it is.","able":"write generic code, design traits and read lifetimes without flinching"},
+{"id":"it","word":"Iterators","line":"Closures, and work that flows.","able":"replace loops with pipelines that are clearer and just as fast"},
+{"id":"pt","word":"Pointers","line":"When one owner on the stack is not enough.","able":"build trees, graphs and shared state, and choose the pointer each one needs"},
+{"id":"pa","word":"At once","line":"Threads, locks, channels and async.","able":"write concurrent programs that can't have data races, and explain why"},
+{"id":"cr","word":"Craft","line":"The habits of people who ship Rust.","able":"organise, test, document, measure and design a crate that others can use"},
+{"id":"be","word":"Beneath","line":"Layout, macros and the unsafe contract.","able":"read and write unsafe Rust responsibly, and extend the language with macros"}
+]

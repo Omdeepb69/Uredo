@@ -1,0 +1,432 @@
+=== fa-1 | Two kinds of wrong
+goal: Tell a bug from a bad day, and treat them differently.
+--- say
+Things go wrong in two very different ways.
+
+**A bug**: the program's own logic is broken. An index out of range, a promise not kept. There is nothing sensible to do, so stop at once and loudly. That is a **panic**.
+
+**A bad day**: the file is missing, the network is down, the user typed "elephant" where a number belongs. This is *expected*. The program should notice and decide what to do. That is a **`Result`**.
+--- say
+```enum Result<T, E> {
+    Ok(T),     // it worked, here is the value
+    Err(E),    // it didn't, here is why
+}```
+
+It is like `Option`, except that the empty case tells you the reason.
+--- code
+fn main() {
+    let good = "42".parse::<i32>();
+    let bad = "elephant".parse::<i32>();
+    println!("{good:?}");
+    println!("{bad:?}");
+
+    match bad {
+        Ok(n) => println!("got {n}"),
+        Err(why) => println!("could not read it: {why}"),
+    }
+}
+--- predict | panic
+?? A program opens the settings file named on the command line. The file isn't there. What fits best?
+* Return an `Err`, and let the caller tell the user
+- Panic :: A mistyped file name is an ordinary event, not a bug in your code.
+- Carry on with empty settings, silently :: The user will then wonder for an hour why nothing works.
+>>> why
+Ask: *could this happen even if my code were perfect?* If so, it's a `Result`.
+--- predict | panic
+?? Deep inside a sorting routine, an index is out of range. That can only happen if the routine itself is wrong. What fits best?
+* Panic
+- Return an `Err` :: What could a caller do about a bug in your sort? It would only pass it on.
+- Return the list unsorted :: Then the bug travels a long way before anybody notices it.
+>>> why
+When the program has already broken its own rules, stopping close to the cause is the kindest thing it can do.
+--- verdict | panic
+use std::fs;
+
+fn main() {
+    let text: String = fs::read_to_string("notes.txt");
+    println!("{text}");
+}
+= E0308
+>>> why
+`read_to_string` gives a `Result<String, io::Error>`. You can't get at the text without saying what happens when there is none. In many languages this line compiles, and the failure turns up at a customer's.
+--- task | panic | A careful divider
+Write `ratio(a, b)`. It returns `Ok` with the quotient, or `Err` with the text `division by zero`.
+>>> code
+fn ratio(a: f64, b: f64) -> Result<f64, String> {
+    Ok(a / b)
+}
+
+fn main() {
+    println!("{:?}", ratio(1.0, 4.0));
+    println!("{:?}", ratio(1.0, 0.0));
+}
+>>> tests
+#[test] fn divides() { assert_eq!(ratio(1.0, 4.0), Ok(0.25)); }
+#[test] fn refuses_zero() { assert_eq!(ratio(1.0, 0.0), Err("division by zero".to_string())); }
+#[test] fn zero_on_top_is_fine() { assert_eq!(ratio(0.0, 5.0), Ok(0.0)); }
+>>> hints
+- Test `b` first, and leave with `return Err(…)`.
+- The error type is `String`, so turn the literal into one: `"…".to_string()`.
+>>> solution
+fn ratio(a: f64, b: f64) -> Result<f64, String> {
+    if b == 0.0 {
+        return Err("division by zero".to_string());
+    }
+    Ok(a / b)
+}
+
+fn main() {
+    println!("{:?}", ratio(1.0, 4.0));
+    println!("{:?}", ratio(1.0, 0.0));
+}
+
+=== fa-2 | The question mark
+goal: Pass errors upwards without drowning in matches.
+--- say
+Most functions can't *deal* with an error. They can only stop, and tell their caller. Written out in full, that is tedious:
+
+```let n = match text.parse::<i32>() {
+    Ok(n) => n,
+    Err(e) => return Err(e),
+};```
+
+`?` does exactly that. On `Ok` it hands you the value. On `Err` it returns from the function with the error.
+--- code
+use std::num::ParseIntError;
+
+fn sum(a: &str, b: &str) -> Result<i32, ParseIntError> {
+    let a: i32 = a.parse()?;
+    let b: i32 = b.parse()?;
+    Ok(a + b)
+}
+
+fn main() {
+    println!("{:?}", sum("2", "40"));
+    println!("{:?}", sum("2", "forty"));
+}
+--- predict | question
+fn first_even(v: &[i32]) -> Option<i32> {
+    let first = v.first()?;
+    if first % 2 == 0 { Some(*first) } else { None }
+}
+
+fn main() {
+    println!("{:?} {:?} {:?}", first_even(&[]), first_even(&[4]), first_even(&[3, 4]));
+}
+?? `?` works on `Option` too. What does this print?
+* None Some(4) None
+- It panics on the empty list :: `first()` gives `None`, and `?` returns that `None`.
+- None Some(4) Some(4) :: It only looks at the first item.
+>>> why
+With `Option`, `?` means "carry on with the value, or leave with `None`".
+--- verdict | question
+fn main() {
+    let n: i32 = "5".parse()?;
+    println!("{n}");
+}
+= E0277
+>>> why
+`?` has to *return* an error, and this `main` promises to return nothing. Give it a return type. `main` is allowed to return a `Result`, and an `Err` then ends the program with a message.
+--- order | question
+Build a function that reads two numbers from `"12x5"` and multiplies them.
+???
+use std::error::Error;
+fn area(s: &str) -> Result<u32, Box<dyn Error>> {
+    let (w, h) = s.split_once('x').ok_or("no x in there")?;
+    let w: u32 = w.parse()?;
+    let h: u32 = h.parse()?;
+    Ok(w * h)
+}
+fn main() {
+    println!("{}", area("12x5").unwrap());
+}
+>>> decoys
+    return w * h;
+    let w: u32 = w.parse();
+>>> why
+`ok_or` turns the `None` into an error with a reason. After that every step has the same shape: try, or leave. `Box<dyn Error>` means *any kind of error at all*, which is convenient in a program's outer layers.
+--- fill | question
+ask: Read an age from a line like `age: 31`.
+out: Ok(31) ⏎ Err("no colon") ⏎ Err("not a number")
+chips: unwrap() | Some(n) | !
+fn age(line: &str) -> Result<u8, String> {
+    let (_, value) = line.split_once(':').⟦ok_or("no colon")⟧⟦?⟧;
+    let n = value.trim().parse::<u8>().⟦map_err(|_| "not a number")⟧?;
+    ⟦Ok(n)⟧
+}
+
+fn main() {
+    println!("{:?}", age("age: 31"));
+    println!("{:?}", age("age 31"));
+    println!("{:?}", age("age: old"));
+}
+>>> why
+`ok_or` gives a missing value a reason. `map_err` swaps an error for one that means more to your caller. And `?` turned the `&str` into the `String` that the signature asks for, on its way out.
+--- task | question | Sum a column
+Add up the numbers in a text that has one number per line. Skip empty lines. On the first line that isn't a number, return the `ParseIntError`.
+>>> code
+use std::num::ParseIntError;
+
+fn total(text: &str) -> Result<i64, ParseIntError> {
+    Ok(0)
+}
+
+fn main() {
+    println!("{:?}", total("1\n2\n\n39"));
+}
+>>> tests
+#[test] fn adds_up() { assert_eq!(total("1\n2\n\n39"), Ok(42)); }
+#[test] fn spaces_around_are_fine() { assert_eq!(total("  5 \n -3 "), Ok(2)); }
+#[test] fn nothing_is_zero() { assert_eq!(total(""), Ok(0)); }
+#[test] fn stops_at_nonsense() { assert!(total("1\ntwo\n3").is_err()); }
+>>> hints
+- `for line in text.lines()`, and trim each one.
+- `sum += line.parse::<i64>()?;`
+>>> solution
+use std::num::ParseIntError;
+
+fn total(text: &str) -> Result<i64, ParseIntError> {
+    let mut sum = 0;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        sum += line.parse::<i64>()?;
+    }
+    Ok(sum)
+}
+
+fn main() {
+    println!("{:?}", total("1\n2\n\n39"));
+}
+
+=== fa-3 | Working inside the wrapper
+goal: Transform Options and Results without unpacking them by hand.
+--- say
+You often want to do something to the value *if there is one* and otherwise leave things as they are. There is a method for each such step. A handful covers nearly everything:
+
+- `map` changes the value inside
+- `and_then` takes a further step that may fail as well
+- `unwrap_or`, `unwrap_or_else`, `unwrap_or_default` say what to use instead
+- `ok_or` turns an `Option` into a `Result`, and `ok` goes the other way
+- `map_err` changes the error
+--- code
+fn main() {
+    let raw = Some(" 8080 ");
+    let port = raw
+        .map(|s| s.trim())                    // Some("8080")
+        .and_then(|s| s.parse::<u16>().ok())  // Some(8080)
+        .filter(|p| *p >= 1024)               // still Some
+        .unwrap_or(3000);
+    println!("{port}");
+}
+--- predict | combin
+fn main() {
+    let a: Option<i32> = Some(4);
+    let b = a.map(|n| n * 2).filter(|n| *n > 10).unwrap_or(-1);
+    println!("{b}");
+}
+?? What does this print?
+* -1
+- 8 :: 8 isn't over 10, so `filter` turned it into `None`.
+- Some(8) :: `unwrap_or` takes it out of the wrapper.
+>>> why
+Some(4), then Some(8), then None, then -1. Read such a chain one step at a time, saying the type at each step.
+--- predict | combin
+?? `find_user(id)` returns `Option<User>`, and `user.email()` returns `Option<String>`. You want `Option<String>`. Which one?
+* `find_user(id).and_then(|u| u.email())`
+- `find_user(id).map(|u| u.email())` :: That gives an `Option<Option<String>>`, a wrapper in a wrapper.
+- `find_user(id).unwrap().email()` :: It panics when there is no such user.
+>>> why
+`map` when the step always works. `and_then` when the step may come up empty itself.
+--- say
+# Results in bulk
+`collect` can turn a pile of `Result`s into one `Result` with a pile in it: all the values, or the first error.
+--- code
+fn main() {
+    let good: Result<Vec<i32>, _> = "1,2,3".split(',').map(|s| s.parse::<i32>()).collect();
+    let bad: Result<Vec<i32>, _> = "1,x,3".split(',').map(|s| s.parse::<i32>()).collect();
+    println!("{good:?}");
+    println!("{bad:?}");
+}
+--- task | combin | A timeout setting
+Settings arrive as optional text. Write `timeout`: use the number if there is one and it is between 1 and 60. In every other case return 30.
+
+Try to do it without `match` or `if`.
+>>> code
+fn timeout(setting: Option<&str>) -> u32 {
+    30
+}
+
+fn main() {
+    println!("{}", timeout(Some("15")));
+}
+>>> tests
+#[test] fn uses_a_good_value() { assert_eq!(timeout(Some("15")), 15); assert_eq!(timeout(Some(" 60 ")), 60); }
+#[test] fn missing_means_30() { assert_eq!(timeout(None), 30); }
+#[test] fn nonsense_means_30() { assert_eq!(timeout(Some("soon")), 30); }
+#[test] fn out_of_range_means_30() { assert_eq!(timeout(Some("0")), 30); assert_eq!(timeout(Some("61")), 30); }
+>>> hints
+- Parsing may fail, so that step needs `and_then` together with `.ok()`.
+- `.filter(|n| (1..=60).contains(n))`
+>>> solution
+fn timeout(setting: Option<&str>) -> u32 {
+    setting
+        .and_then(|s| s.trim().parse().ok())
+        .filter(|n| (1..=60).contains(n))
+        .unwrap_or(30)
+}
+
+fn main() {
+    println!("{}", timeout(Some("15")));
+}
+>>> why
+A chain like this has no path that you forgot. But don't make it a sport. When a chain gets hard to read, a plain `match` is better Rust.
+
+=== fa-4 | Errors with meaning
+goal: Design an error type that lets callers react.
+--- say
+A `String` error can be shown to a person, but a *program* can't do much with it. A caller who wants to retry on a timeout, and give up on a wrong password, needs to tell them apart. You already have the tool for "one of these": an enum.
+--- code
+use std::fmt;
+
+#[derive(Debug, PartialEq)]
+enum LoadError {
+    Missing(String),
+    BadNumber { line: usize },
+}
+
+// what a person sees
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            LoadError::Missing(name) => write!(f, "{name} is missing"),
+            LoadError::BadNumber { line } => write!(f, "line {line} is not a number"),
+        }
+    }
+}
+// joins the family of errors
+impl std::error::Error for LoadError {}
+
+fn main() {
+    let e = LoadError::BadNumber { line: 3 };
+    println!("{e}");
+    println!("{e:?}");
+}
+--- say
+`Debug` is for you, `Display` is for people, and `Error` makes your type work with everything else that handles errors, such as `Box<dyn Error>`.
+--- say
+# Letting `?` convert
+When the function returns `LoadError`, but a step gives you an `io::Error`, `?` looks for a `From` conversion and uses it. Write that once, and `?` works everywhere.
+--- code
+#[derive(Debug)]
+enum ConfigError {
+    Number(std::num::ParseIntError),
+    Empty,
+}
+
+impl From<std::num::ParseIntError> for ConfigError {
+    fn from(e: std::num::ParseIntError) -> Self {
+        ConfigError::Number(e)
+    }
+}
+
+fn threads(s: &str) -> Result<usize, ConfigError> {
+    if s.is_empty() {
+        return Err(ConfigError::Empty);
+    }
+    let n = s.parse()?;      // ParseIntError becomes ConfigError here
+    Ok(n)
+}
+
+fn main() {
+    println!("{:?} {:?} {:?}", threads("4"), threads(""), threads("four"));
+}
+--- verdict | errtype
+#[derive(Debug)]
+enum AppError { Bad }
+
+fn read(s: &str) -> Result<i32, AppError> {
+    let n = s.parse::<i32>()?;
+    Ok(n)
+}
+= E0277
+>>> why
+`?` found a `ParseIntError` and needs an `AppError`, and nobody has said how to get from one to the other. Either write a `From`, or convert on the spot with `.map_err(|_| AppError::Bad)?`.
+--- predict | errtype
+?? You are writing a **library** that others will use. What should its functions return on failure?
+* An enum of your own, with a variant for each kind of failure
+- `Box<dyn Error>` :: Callers could print it, but not easily react to one kind.
+- `String` :: Callers would have to compare text, and break when you fix a typo.
+>>> why
+Libraries describe failures precisely, because they don't know who is calling. *Applications*, at the very top, mostly just report, and there one catch-all type is fine. The crates `thiserror` and `anyhow` exist for these two jobs. Both are on this app's shelf.
+--- task | errtype | A strict withdrawal
+Complete the bank. `withdraw` takes the amount as text.
+
+- text that isn't a whole number: `BankError::NotANumber`
+- zero: `BankError::Nothing`
+- more than the balance: `BankError::Short { by }`, saying how much is missing
+- otherwise subtract it and return the new balance
+
+Nothing may change when it fails.
+>>> code
+#[derive(Debug, PartialEq)]
+enum BankError {
+    NotANumber,
+    Nothing,
+    Short { by: u64 },
+}
+
+struct Account {
+    balance: u64,
+}
+
+impl Account {
+    fn withdraw(&mut self, amount: &str) -> Result<u64, BankError> {
+        Ok(self.balance)
+    }
+}
+
+fn main() {
+}
+>>> tests
+#[test] fn takes_money_out() { let mut a = Account { balance: 100 }; assert_eq!(a.withdraw("30"), Ok(70)); assert_eq!(a.balance, 70); }
+#[test] fn says_how_much_is_missing() { let mut a = Account { balance: 100 }; assert_eq!(a.withdraw("130"), Err(BankError::Short { by: 30 })); assert_eq!(a.balance, 100); }
+#[test] fn refuses_words() { assert_eq!(Account { balance: 1 }.withdraw("lots"), Err(BankError::NotANumber)); assert_eq!(Account { balance: 1 }.withdraw("-1"), Err(BankError::NotANumber)); }
+#[test] fn refuses_zero() { assert_eq!(Account { balance: 1 }.withdraw("0"), Err(BankError::Nothing)); }
+#[test] fn all_of_it_is_allowed() { assert_eq!(Account { balance: 5 }.withdraw("5"), Ok(0)); }
+>>> hints
+- `amount.parse::<u64>().map_err(|_| BankError::NotANumber)?`
+- `u64` can't hold a negative number, so "-1" already fails to parse.
+- Do all the checks before you change the balance.
+>>> solution
+#[derive(Debug, PartialEq)]
+enum BankError {
+    NotANumber,
+    Nothing,
+    Short { by: u64 },
+}
+
+struct Account {
+    balance: u64,
+}
+
+impl Account {
+    fn withdraw(&mut self, amount: &str) -> Result<u64, BankError> {
+        let amount: u64 = amount.parse().map_err(|_| BankError::NotANumber)?;
+        if amount == 0 {
+            return Err(BankError::Nothing);
+        }
+        if amount > self.balance {
+            return Err(BankError::Short { by: amount - self.balance });
+        }
+        self.balance -= amount;
+        Ok(self.balance)
+    }
+}
+
+fn main() {
+}
+>>> why
+Look at the shape: refuse, refuse, refuse, then act. All the ways out are at the top, and by the time you reach the last lines everything is known to be right.

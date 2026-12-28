@@ -1,0 +1,618 @@
+=== count | A word counter
+able: write a small command-line tool with options, clean errors and testable parts
+needs: co
+--- brief
+Every Unix system has had `wc` since 1971. It counts the lines, words and characters of a text. It's a good first tool, because the counting is easy, so you can concentrate on **how a tool is put together**.
+
+It should work like this:
+
+```$ count -lw poem.txt notes.txt
+   12   83 poem.txt
+    4   21 notes.txt
+   16  104 total```
+
+The main idea: keep the part that *thinks* apart from the part that *talks to the world*. Only `main` reads files and prints. Everything else takes values and returns values, and so it can be tested without a single file.
+--- think
+- Which parts of this program need to touch a file or the screen? Can that be a single function?
+- Someone writes `-x`, which doesn't exist. Who notices, and who prints the message?
+- What should happen if one of three files is missing? Stop, or carry on with the others?
+--- task | struct | Counting
+Start with the heart. `count` goes through a text and returns all three numbers. Words are separated by any kind of white space. Lines are counted as in `str::lines`, and characters, not bytes.
+>>> code
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Counts {
+    lines: usize,
+    words: usize,
+    chars: usize,
+}
+
+fn count(text: &str) -> Counts {
+    Counts::default()
+}
+
+fn main() {
+    println!("{:?}", count("one two\nthree\n"));
+}
+>>> tests
+#[test] fn a_small_text() { assert_eq!(count("one two\nthree\n"), Counts { lines: 2, words: 3, chars: 14 }); }
+#[test] fn nothing() { assert_eq!(count(""), Counts::default()); }
+#[test] fn accents_are_one_character() { assert_eq!(count("né").chars, 2); }
+#[test] fn white_space_of_all_kinds() { assert_eq!(count(" a\t\tb \n c ").words, 3); }
+>>> hints
+- There's an iterator for each: `lines()`, `split_whitespace()`, `chars()`.
+>>> solution
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Counts {
+    lines: usize,
+    words: usize,
+    chars: usize,
+}
+
+fn count(text: &str) -> Counts {
+    Counts {
+        lines: text.lines().count(),
+        words: text.split_whitespace().count(),
+        chars: text.chars().count(),
+    }
+}
+
+fn main() {
+    println!("{:?}", count("one two\nthree\n"));
+}
+>>> why
+That goes through the text three times. One pass would do, but this version is obviously right. Keep it until you've measured that it matters.
+--- task | errtype | Understanding the command line
+`parse` turns the arguments into an `Options` value, or into an error that says what was wrong.
+
+- `-l`, `-w`, `-c` choose lines, words, characters, and may be combined: `-lw`
+- no letters at all means all three
+- an unknown letter is `Err(UsageError::UnknownFlag('x'))`
+- no file at all is `Err(UsageError::NoFiles)`
+>>> add
+#[derive(Debug, PartialEq)]
+struct Options {
+    lines: bool,
+    words: bool,
+    chars: bool,
+    files: Vec<String>,
+}
+
+#[derive(Debug, PartialEq)]
+enum UsageError {
+    UnknownFlag(char),
+    NoFiles,
+}
+
+fn parse(args: &[String]) -> Result<Options, UsageError> {
+    todo!()
+}
+>>> tests
+fn p(s: &str) -> Result<Options, UsageError> { parse(&s.split_whitespace().map(String::from).collect::<Vec<_>>()) }
+#[test] fn combined_flags() { assert_eq!(p("-lw a.txt"), Ok(Options { lines: true, words: true, chars: false, files: vec!["a.txt".into()] })); }
+#[test] fn separate_flags() { let o = p("-l a -c b").unwrap(); assert_eq!((o.lines, o.words, o.chars, o.files.len()), (true, false, true, 2)); }
+#[test] fn none_means_all() { let o = p("a.txt").unwrap(); assert!(o.lines && o.words && o.chars); }
+#[test] fn unknown_flag() { assert_eq!(p("-lx a"), Err(UsageError::UnknownFlag('x'))); }
+#[test] fn no_files() { assert_eq!(p("-l"), Err(UsageError::NoFiles)); assert_eq!(p(""), Err(UsageError::NoFiles)); }
+#[test] fn counting_still_works() { assert_eq!(count("a b").words, 2); }
+>>> hints
+- `if let Some(letters) = arg.strip_prefix('-')`, then a loop over `letters.chars()`.
+- After the loop: if none of the three is set, set them all.
+>>> more
+#[derive(Debug, PartialEq)]
+struct Options {
+    lines: bool,
+    words: bool,
+    chars: bool,
+    files: Vec<String>,
+}
+
+#[derive(Debug, PartialEq)]
+enum UsageError {
+    UnknownFlag(char),
+    NoFiles,
+}
+
+fn parse(args: &[String]) -> Result<Options, UsageError> {
+    let mut o = Options { lines: false, words: false, chars: false, files: Vec::new() };
+    for arg in args {
+        let Some(letters) = arg.strip_prefix('-') else {
+            o.files.push(arg.clone());
+            continue;
+        };
+        for letter in letters.chars() {
+            match letter {
+                'l' => o.lines = true,
+                'w' => o.words = true,
+                'c' => o.chars = true,
+                other => return Err(UsageError::UnknownFlag(other)),
+            }
+        }
+    }
+    if !(o.lines || o.words || o.chars) {
+        (o.lines, o.words, o.chars) = (true, true, true);
+    }
+    if o.files.is_empty() {
+        return Err(UsageError::NoFiles);
+    }
+    Ok(o)
+}
+>>> why
+`parse` prints nothing and never calls `exit`. It only says what's wrong. That's why it could be tested in one line per case.
+--- task | string | The report
+`report` puts the table together. Each number is right-aligned in 7 places, then a space, then the name. With two or more files there's a final line `total`. A file that couldn't be read gets a line `name: reason`, and the others are counted all the same.
+>>> add
+/// `results` holds each file's name, with its counts or the reason why it couldn't be read.
+fn report(o: &Options, results: &[(String, Result<Counts, String>)]) -> String {
+    todo!()
+}
+>>> tests
+fn o(l: bool, w: bool, c: bool) -> Options { Options { lines: l, words: w, chars: c, files: vec![] } }
+fn c(lines: usize, words: usize, chars: usize) -> Result<Counts, String> { Ok(Counts { lines, words, chars }) }
+#[test] fn one_file() { assert_eq!(report(&o(true, true, true), &[("a".into(), c(1, 2, 3))]), "      1      2      3 a\n"); }
+#[test] fn only_what_was_asked() { assert_eq!(report(&o(false, true, false), &[("a".into(), c(1, 2, 3))]), "      2 a\n"); }
+#[test] fn a_total() { assert_eq!(report(&o(true, false, false), &[("a".into(), c(1, 0, 0)), ("b".into(), c(41, 0, 0))]), "      1 a\n     41 b\n     42 total\n"); }
+#[test] fn a_missing_file() { assert_eq!(report(&o(true, false, false), &[("a".into(), Err("not found".into())), ("b".into(), c(2, 0, 0))]), "a: not found\n      2 b\n      2 total\n"); }
+>>> hints
+- `format!("{n:7}")` pads to 7 places.
+- Write a small helper for a single line. The total uses it too.
+- `use std::fmt::Write;` lets you `write!` into a `String`.
+>>> more
+fn row(o: &Options, c: Counts, name: &str) -> String {
+    let mut line = String::new();
+    for (wanted, n) in [(o.lines, c.lines), (o.words, c.words), (o.chars, c.chars)] {
+        if wanted {
+            line += &format!("{n:7}");
+        }
+    }
+    line + " " + name + "\n"
+}
+
+/// `results` holds each file's name, with its counts or the reason why it couldn't be read.
+fn report(o: &Options, results: &[(String, Result<Counts, String>)]) -> String {
+    let mut out = String::new();
+    let mut total = Counts::default();
+    for (name, result) in results {
+        match result {
+            Ok(c) => {
+                total.lines += c.lines;
+                total.words += c.words;
+                total.chars += c.chars;
+                out += &row(o, *c, name);
+            }
+            Err(why) => out += &format!("{name}: {why}\n"),
+        }
+    }
+    if results.len() > 1 {
+        out += &row(o, total, "total");
+    }
+    out
+}
+--- review
+Your tool has three parts that know nothing about files: `count`, `parse`, `report`. What's left for `main` is short enough to be right at a glance:
+
+```fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let o = match parse(&args) {
+        Ok(o) => o,
+        Err(e) => { eprintln!("count: {e:?}"); std::process::exit(2) }
+    };
+    let results: Vec<_> = o.files.iter().map(|f| {
+        let r = std::fs::read_to_string(f).map(|t| count(&t)).map_err(|e| e.to_string());
+        (f.clone(), r)
+    }).collect();
+    print!("{}", report(&o, &results));
+}```
+
+Take it to the Bench, use this `main`, and run it in the terminal with `cargo run -- -lw src/main.rs`.
+
+**In real life** you would use `clap` for the options: a struct with `#[derive(Parser)]`, and you get `--help` as well. For files of many gigabytes you'd read through a `BufReader` instead of loading everything. Could your `count` be changed to take pieces? What would happen to a word that's cut in half?
+
+=== todo | A list that remembers
+able: model commands and state as types, and save them to disk without losing anything
+needs: co
+--- brief
+A to-do list for the terminal. Small, but it has everything that larger programs have too: **state**, **commands** that change it, and a **file format** that brings it back tomorrow.
+
+```$ todo add water the plants
+$ todo add call Ann
+$ todo done 1
+$ todo list
+1 [x] water the plants
+2 [ ] call Ann```
+--- think
+- The numbers are what people type. Should they change when something is removed? What happens to someone who has the old list on the screen?
+- What does a line in the file look like? What if a task contains exactly the character that you use as a separator?
+- The file was damaged. Is it better to load what's readable or to refuse?
+--- task | enum | Commands
+Turn typed words into a `Command`. Everything after `add` is the text. Errors are messages for people, so a `String` is fine here.
+
+- `add` without a text, `done` without a number, or an unknown word: `Err`
+>>> code
+#[derive(Debug, PartialEq)]
+enum Command {
+    Add(String),
+    Done(u32),
+    Remove(u32),
+    List,
+}
+
+fn parse(line: &str) -> Result<Command, String> {
+    Err(String::new())
+}
+
+fn main() {
+    println!("{:?}", parse("add water the plants"));
+}
+>>> tests
+#[test] fn adds() { assert_eq!(parse("add water the plants"), Ok(Command::Add("water the plants".into()))); }
+#[test] fn numbers() { assert_eq!(parse("done 3"), Ok(Command::Done(3))); assert_eq!(parse("  remove   12 "), Ok(Command::Remove(12))); }
+#[test] fn lists() { assert_eq!(parse("list"), Ok(Command::List)); }
+#[test] fn refuses_nonsense() { for s in ["", "add", "add  ", "done", "done x", "dance"] { assert!(parse(s).is_err(), "{s:?} was accepted"); } }
+>>> hints
+- `line.trim().split_once(' ')` gives the command word and the rest. If there's no space, the rest is empty: `.unwrap_or((line, ""))`.
+- `match (word, rest.trim())` with patterns like `("add", "")` and `("add", text)`.
+>>> solution
+#[derive(Debug, PartialEq)]
+enum Command {
+    Add(String),
+    Done(u32),
+    Remove(u32),
+    List,
+}
+
+fn number(s: &str) -> Result<u32, String> {
+    s.parse().map_err(|_| format!("{s:?} is not a task number"))
+}
+
+fn parse(line: &str) -> Result<Command, String> {
+    let line = line.trim();
+    let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
+    match (word, rest.trim()) {
+        ("add", "") => Err("add what?".into()),
+        ("add", text) => Ok(Command::Add(text.into())),
+        ("done", n) => Ok(Command::Done(number(n)?)),
+        ("remove", n) => Ok(Command::Remove(number(n)?)),
+        ("list", "") => Ok(Command::List),
+        _ => Err(format!("I don't know {word:?}. Try add, done, remove or list.")),
+    }
+}
+
+fn main() {
+    println!("{:?}", parse("add water the plants"));
+}
+--- task | method | The list
+`run` carries out a command and returns the text to show. Numbers start at 1 and **stay with their task**: removing one doesn't change the others, and a number is never used again.
+
+- `add` returns `added 1`, `done` returns `done 1`, `remove` returns `removed 1`
+- `list` returns one line for each task: `1 [x] water the plants`
+- an unknown number is an `Err`
+>>> add
+#[derive(Debug, Clone, PartialEq)]
+struct Task {
+    id: u32,
+    text: String,
+    done: bool,
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct List {
+    tasks: Vec<Task>,
+    last_id: u32,
+}
+
+impl List {
+    fn run(&mut self, command: Command) -> Result<String, String> {
+        todo!()
+    }
+}
+>>> tests
+fn go(l: &mut List, s: &str) -> Result<String, String> { l.run(parse(s)?) }
+#[test] fn adds_and_lists() { let mut l = List::default(); assert_eq!(go(&mut l, "add a b").unwrap(), "added 1"); go(&mut l, "add c").unwrap(); go(&mut l, "done 1").unwrap(); assert_eq!(go(&mut l, "list").unwrap(), "1 [x] a b\n2 [ ] c"); }
+#[test] fn numbers_stay() { let mut l = List::default(); for s in ["add a", "add b", "add c", "remove 2"] { go(&mut l, s).unwrap(); } assert_eq!(go(&mut l, "list").unwrap(), "1 [ ] a\n3 [ ] c"); }
+#[test] fn numbers_are_not_reused() { let mut l = List::default(); for s in ["add a", "add b", "remove 2"] { go(&mut l, s).unwrap(); } assert_eq!(go(&mut l, "add c").unwrap(), "added 3"); }
+#[test] fn unknown_numbers() { let mut l = List::default(); assert!(go(&mut l, "done 1").is_err()); assert!(go(&mut l, "remove 1").is_err()); }
+>>> hints
+- A helper that finds a position: `fn find(&self, id: u32) -> Result<usize, String>`. It returns an index and not a reference, so no borrow remains.
+- `last_id` goes up with each `add` and never goes down.
+>>> more
+#[derive(Debug, Clone, PartialEq)]
+struct Task {
+    id: u32,
+    text: String,
+    done: bool,
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct List {
+    tasks: Vec<Task>,
+    last_id: u32,
+}
+
+impl List {
+    fn find(&self, id: u32) -> Result<usize, String> {
+        self.tasks.iter().position(|t| t.id == id).ok_or_else(|| format!("there is no task {id}"))
+    }
+
+    fn run(&mut self, command: Command) -> Result<String, String> {
+        match command {
+            Command::Add(text) => {
+                self.last_id += 1;
+                self.tasks.push(Task { id: self.last_id, text, done: false });
+                Ok(format!("added {}", self.last_id))
+            }
+            Command::Done(id) => {
+                let i = self.find(id)?;
+                self.tasks[i].done = true;
+                Ok(format!("done {id}"))
+            }
+            Command::Remove(id) => {
+                let i = self.find(id)?;
+                self.tasks.remove(i);
+                Ok(format!("removed {id}"))
+            }
+            Command::List => {
+                let rows: Vec<String> = self
+                    .tasks
+                    .iter()
+                    .map(|t| format!("{} [{}] {}", t.id, if t.done { 'x' } else { ' ' }, t.text))
+                    .collect();
+                Ok(rows.join("\n"))
+            }
+        }
+    }
+}
+--- task | errtype | Remembering
+`save` turns the list into text, and `load` brings it back. You choose the format. Whatever a task contains, **nothing may get lost**: line breaks, tabs, backslashes, emoji.
+
+If a line can't be read, `load` returns an error with its number, counting from 1.
+>>> add
+#[derive(Debug, PartialEq)]
+struct BadLine(usize);
+
+impl List {
+    fn save(&self) -> String {
+        todo!()
+    }
+    fn load(text: &str) -> Result<List, BadLine> {
+        todo!()
+    }
+}
+>>> tests
+fn list(texts: &[&str]) -> List { let mut l = List::default(); for t in texts { l.run(Command::Add(t.to_string())).unwrap(); } l }
+fn round(l: &List) { assert_eq!(&List::load(&l.save()).unwrap(), l); }
+#[test] fn there_and_back() { let mut l = list(&["a", "b c"]); l.run(Command::Done(2)).unwrap(); round(&l); round(&List::default()); }
+#[test] fn awkward_texts() { round(&list(&["two\nlines", "tab\there", "back\\slash", "\\n is not a line break", "🍄", "\r\n", "1\tx\ty"])); }
+#[test] fn the_last_number_survives() { let mut l = list(&["a", "b"]); l.run(Command::Remove(2)).unwrap(); let mut m = List::load(&l.save()).unwrap(); assert_eq!(m.run(Command::Add("c".into())).unwrap(), "added 3"); }
+#[test] fn says_which_line() { let mut s = list(&["a", "b"]).save(); if !s.ends_with('\n') { s.push('\n'); } let n = s.lines().count(); s += "?? nonsense ??"; assert_eq!(List::load(&s), Err(BadLine(n + 1))); }
+>>> hints
+- A first line for `last_id`, then one line for each task: number, tab, `x` or `-`, tab, text.
+- Escaping: `\` becomes `\\`, a line break becomes `\n` (two characters), `\r` likewise. The backslash must be replaced **first**.
+- Undo it character by character, not with `replace`. Otherwise the text `\\n` goes wrong.
+- `text.split('\n')` rather than `lines()`, which would swallow a `\r`.
+>>> more
+#[derive(Debug, PartialEq)]
+struct BadLine(usize);
+
+fn escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('\n', "\\n").replace('\r', "\\r")
+}
+
+fn unescape(s: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        out.push(match c {
+            '\\' => match chars.next()? {
+                'n' => '\n',
+                'r' => '\r',
+                '\\' => '\\',
+                _ => return None,
+            },
+            c => c,
+        });
+    }
+    Some(out)
+}
+
+fn read_task(line: &str) -> Option<Task> {
+    let mut parts = line.splitn(3, '\t');
+    let id = parts.next()?.parse().ok()?;
+    let done = match parts.next()? {
+        "x" => true,
+        "-" => false,
+        _ => return None,
+    };
+    Some(Task { id, done, text: unescape(parts.next()?)? })
+}
+
+impl List {
+    fn save(&self) -> String {
+        let mut out = format!("{}\n", self.last_id);
+        for t in &self.tasks {
+            out += &format!("{}\t{}\t{}\n", t.id, if t.done { "x" } else { "-" }, escape(&t.text));
+        }
+        out
+    }
+
+    fn load(text: &str) -> Result<List, BadLine> {
+        let mut list = List::default();
+        for (i, line) in text.split('\n').enumerate() {
+            if line.is_empty() {
+                continue;
+            }
+            if i == 0 {
+                list.last_id = line.parse().map_err(|_| BadLine(1))?;
+            } else {
+                list.tasks.push(read_task(line).ok_or(BadLine(i + 1))?);
+            }
+        }
+        Ok(list)
+    }
+}
+>>> why
+A test like *there and back* is worth more than ten single examples, because it states a law: `load(save(x)) == x`. Professionals let a program invent thousands of `x` for it. The crate `proptest` does that.
+--- review
+To finish it, `main` reads the file (if there is none, start with an empty list), runs one command, and writes the file back.
+
+**Think about the writing.** If the phone runs out of power in the middle of `fs::write`, half a file is left. The usual cure: write to `todo.tmp`, then `fs::rename` it over the old one. A rename happens completely or not at all.
+
+**In real life** you'd take `serde` and `serde_json`: a derive on `List`, and saving is a single line. You've now written by hand what it does for you, and you know why it's worth having.
+
+=== seek | A search tool
+able: write a fast pattern matcher and compose a search from iterators
+needs: it
+--- brief
+`grep` finds lines that match a pattern. The name comes from a command in the editor `ed`: *g/re/p*. You'll write a small one, with a **pattern matcher of your own**.
+
+```$ seek "fn *(" src/main.rs
+3: fn main() {
+9: fn load(path: &str) -> Text {```
+
+The patterns are simple: `?` stands for exactly one character and `*` for any number, even none. A pattern may match anywhere within the line.
+--- think
+- How do you find out if `a*b*c` matches, without trying every possibility? What do you do when a `*` took too little?
+- Someone searches a 2 GB file, and only wants the first hit. What must not happen?
+- The result should show line numbers, and later perhaps two lines of context. Where does that belong?
+--- task | slice | The matcher
+`matches(pattern, text)` says whether the **whole** text fits the pattern. The last test has a pattern with many stars, which is deadly for simple recursion.
+>>> code
+fn matches(pattern: &str, text: &str) -> bool {
+    pattern == text
+}
+
+fn main() {
+    println!("{}", matches("m*r?om", "mushroom"));
+}
+>>> tests
+#[test] fn plain_text() { assert!(matches("cap", "cap")); assert!(!matches("cap", "caps")); assert!(!matches("caps", "cap")); assert!(matches("", "")); }
+#[test] fn question_marks() { assert!(matches("c?p", "cup")); assert!(!matches("c?p", "cp")); assert!(matches("?", "é")); }
+#[test] fn stars() { assert!(matches("*", "")); assert!(matches("a*", "a")); assert!(matches("*room", "mushroom")); assert!(matches("m*sh*m", "mushroom")); assert!(!matches("m*x", "mushroom")); }
+#[test] fn a_star_that_must_try_again() { assert!(matches("*ab", "aab")); assert!(matches("*aab*", "aaaab!")); }
+#[test] fn many_stars_stay_fast() { let t = std::time::Instant::now(); assert!(!matches("*a*a*a*a*a*a*a*a*a*a*b", &"a".repeat(3000))); assert!(t.elapsed().as_millis() < 500, "too slow"); }
+>>> hints
+- Collect both into `Vec<char>` and walk along with two positions, `p` and `t`.
+- At a `*`, remember the place: `star = Some((p, t))`, and go on as if it had taken nothing.
+- If it doesn't fit later on, go back to the **last** star and let it take one character more. Earlier stars never need another try. That's why it stays fast.
+>>> solution
+fn matches(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut i, mut j) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+
+    while j < t.len() {
+        if i < p.len() && p[i] == '*' {
+            star = Some((i, j));
+            i += 1;
+        } else if i < p.len() && (p[i] == '?' || p[i] == t[j]) {
+            i += 1;
+            j += 1;
+        } else if let Some((si, sj)) = star {
+            // let the last star take one character more, and try again
+            star = Some((si, sj + 1));
+            i = si + 1;
+            j = sj + 1;
+        } else {
+            return false;
+        }
+    }
+    p[i..].iter().all(|c| *c == '*')
+}
+
+fn main() {
+    println!("{}", matches("m*r?om", "mushroom"));
+}
+>>> why
+Backtracking, but only ever to the last star. In the worst case that's pattern length times text length, never exponential. Several well-known programs have been brought to a standstill by getting this wrong.
+--- task | iterimpl | Searching, lazily
+`search` returns an **iterator** over the hits, with line numbers from 1. It must not look at more lines than are asked for. The pattern may match anywhere in the line. With `ignore_case`, capitals make no difference.
+>>> add
+#[derive(Debug, PartialEq)]
+struct Hit<'a> {
+    number: usize,
+    line: &'a str,
+}
+
+fn search<'a>(
+    lines: impl Iterator<Item = &'a str>,
+    pattern: &str,
+    ignore_case: bool,
+) -> impl Iterator<Item = Hit<'a>> {
+    lines.map(|line| Hit { number: 0, line })
+}
+>>> tests
+const T: &str = "Cap\nstem\nthe cap\ngills";
+#[test] fn anywhere_in_the_line() { let h: Vec<_> = search(T.lines(), "cap", false).collect(); assert_eq!(h, [Hit { number: 3, line: "the cap" }]); }
+#[test] fn ignoring_case() { let n: Vec<_> = search(T.lines(), "CAP", true).map(|h| h.number).collect(); assert_eq!(n, [1, 3]); }
+#[test] fn with_wildcards() { assert_eq!(search(T.lines(), "g?l*s", false).count(), 1); }
+#[test] fn looks_no_further_than_needed() { let seen = std::cell::Cell::new(0); let lines = ["a", "b", "a", "a"].into_iter().inspect(|_| seen.set(seen.get() + 1)); assert_eq!(search(lines, "a", false).next().unwrap().number, 1); assert_eq!(seen.get(), 1); }
+#[test] fn the_pattern_may_go_away() { let h: Vec<Hit> = { let p = String::from("st"); search(T.lines(), &p, false).collect() }; assert_eq!(h.len(), 1); }
+>>> hints
+- "Anywhere" is simply `*pattern*`.
+- `enumerate`, `filter`, `map`. The closure needs `move`, because it takes the prepared pattern along.
+- If the compiler says that the result captures the lifetime of `pattern`, you can say precisely what it borrows: `impl Iterator<Item = Hit<'a>> + use<'a, I>`. For that, the parameter needs a name: `I: Iterator<Item = &'a str>`.
+>>> more
+#[derive(Debug, PartialEq)]
+struct Hit<'a> {
+    number: usize,
+    line: &'a str,
+}
+
+fn search<'a, I: Iterator<Item = &'a str>>(
+    lines: I,
+    pattern: &str,
+    ignore_case: bool,
+) -> impl Iterator<Item = Hit<'a>> + use<'a, I> {
+    let fold = move |s: &str| if ignore_case { s.to_lowercase() } else { s.to_string() };
+    let pattern = fold(&format!("*{pattern}*"));
+    lines
+        .enumerate()
+        .filter(move |(_, line)| matches(&pattern, &fold(line)))
+        .map(|(i, line)| Hit { number: i + 1, line })
+}
+--- task | adapt | Showing the hits
+`show` prints the hits with `context` lines before and after. Hits look like `3: text` and context lines like `2- text`. If there's a gap between two groups, a line `--` stands between them. No line appears twice.
+>>> add
+fn show(text: &str, pattern: &str, context: usize) -> String {
+    todo!()
+}
+>>> tests
+const T: &str = "a\nb\nHIT\nd\ne\nf\ng\nHIT\nHIT\nj";
+#[test] fn without_context() { assert_eq!(show(T, "HIT", 0), "3: HIT\n--\n8: HIT\n9: HIT\n"); }
+#[test] fn with_context() { assert_eq!(show(T, "HIT", 1), "2- b\n3: HIT\n4- d\n--\n7- g\n8: HIT\n9: HIT\n10- j\n"); }
+#[test] fn groups_that_touch_become_one() { assert_eq!(show(T, "HIT", 2), "1- a\n2- b\n3: HIT\n4- d\n5- e\n6- f\n7- g\n8: HIT\n9: HIT\n10- j\n"); }
+#[test] fn no_hits() { assert_eq!(show(T, "zzz", 3), ""); }
+>>> hints
+- First collect the numbers of all hits in a set.
+- Then go through all lines once. Is a line within `context` of any hit? Is it a hit itself?
+- Remember the last printed number. If the next isn't directly after it, `--` goes in between.
+>>> more
+fn show(text: &str, pattern: &str, context: usize) -> String {
+    let hits: Vec<usize> = search(text.lines(), pattern, false).map(|h| h.number).collect();
+    let mut out = String::new();
+    let mut last = 0;
+    let mut next = 0;               // the first hit that could still matter
+    for (i, line) in text.lines().enumerate() {
+        let n = i + 1;
+        while next < hits.len() && hits[next] + context < n {
+            next += 1;
+        }
+        let Some(&hit) = hits.get(next) else { break };
+        if hit > n + context {
+            continue;
+        }
+        if last != 0 && n > last + 1 {
+            out += "--\n";
+        }
+        let mark = if hits.binary_search(&n).is_ok() { ':' } else { '-' };
+        out += &format!("{n}{mark} {line}\n");
+        last = n;
+    }
+    out
+}
+--- review
+Look at the layers: `matches` knows about characters, `search` about lines, `show` about people. Each can be replaced without touching the others. If you want real regular expressions one day, only `matches` changes.
+
+**In real life** `ripgrep`, written in Rust, is one of the fastest search tools there is. Its tricks are worth reading about: it looks for a rare byte of the pattern with special processor instructions first, and only then tests the whole pattern. It skips files that git ignores, and searches many files at once.
+
+Take it to the Bench and profile it with a large text. Where does the time go? A hint: how many times does `fold` ask for memory?

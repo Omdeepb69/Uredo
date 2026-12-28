@@ -1,0 +1,583 @@
+=== be-1 | How values lie in memory
+goal: Predict the size of a type, and see what the compiler does with it.
+--- say
+Every type has a **size** and an **alignment**: a `u32` takes 4 bytes and wants to begin at an address divisible by 4. In a struct that leaves gaps, called *padding*.
+--- scene | padding
+Rearrange the fields, and watch the gaps.
+--- say
+Rust arranges fields by itself, so that the gaps are small. You needn't think about it. Only when the layout must match something outside, such as C, do you write `#[repr(C)]` to keep your order.
+--- predict | layout
+struct A { a: u8, b: u32, c: u8 }
+#[repr(C)]
+struct B { a: u8, b: u32, c: u8 }
+
+fn main() {
+    println!("{} {}", size_of::<A>(), size_of::<B>());
+}
+?? What does this print?
+* 8 12
+- 6 6 :: The size must be a multiple of the alignment, which is 4 here.
+- 12 12 :: Rust may reorder `A`, and does.
+>>> why
+A: 4 + 1 + 1, plus 2 at the end. B in C's order: 1, a gap of 3, 4, 1, and again a gap of 3.
+--- say
+# Free Options
+A reference is never zero. So Rust uses the zero to mean `None`, and `Option<&T>` is no larger than `&T`. This is called a *niche*. The same works for `Box`, `Vec`, `String`, `bool` and `NonZeroU32`.
+--- predict | layout
+fn main() {
+    println!("{} {} {}", size_of::<Option<Box<i32>>>(), size_of::<Option<bool>>(), size_of::<Option<u8>>());
+}
+?? What does this print?
+* 8 1 2
+- 16 2 2 :: `Box` and `bool` have unused bit patterns, and `None` takes one of them.
+- 8 1 1 :: A `u8` uses all 256 patterns, so there's no room for `None`.
+>>> why
+What C does with a null pointer, and hopes that you remember to check, Rust does with `Option<Box<T>>`: the same bytes, but checked. That is what *zero-cost abstraction* means.
+--- predict | layout
+enum Message { Quit, Move(u8, u8), Write([u8; 100]) }
+
+fn main() {
+    println!("{}", size_of::<Message>());
+}
+?? How large is a single `Message`, even if it's just a `Quit`?
+* 101
+- 1 :: An enum must always have room for its largest variant.
+- 100 :: It also needs a byte to say which variant it is.
+>>> why
+One huge variant makes all of them huge. If it's rare, put it in a `Box`, and `Message` shrinks to 16 bytes. Clippy points this out.
+--- task | layout | Shrink it
+There are ten million of these in memory. Bring `Event` down to 16 bytes or less, without losing any information: `kind` is one of three, `level` is 0 to 100, and most events have no `note`.
+>>> code
+struct Event {
+    kind: String,           // "start", "stop" or "tick"
+    level: u64,
+    note: Option<String>,
+    time: u32,
+}
+
+fn main() {
+    println!("{}", size_of::<Event>());
+}
+>>> tests
+#[test] fn at_most_16_bytes() { assert!(size_of::<Event>() <= 16, "it still takes {} bytes", size_of::<Event>()); }
+#[test] fn it_has_a_note() { let own = include_str!(file!()).split("#[cfg(test)]").next().unwrap(); let s = &own[own.find("struct Event").unwrap()..]; let s = &s[..s.find('}').unwrap()]; for f in ["kind", "level", "note", "time"] { assert!(s.contains(f), "{f} is missing"); } }
+>>> hints
+- One of three things is an enum, and takes one byte.
+- 0 to 100 fits in a `u8`.
+- An `Option<String>` is 24 bytes, even when it's `None`. An `Option<Box<…>>` is 8.
+>>> solution
+#[allow(dead_code)]
+enum Kind {
+    Start,
+    Stop,
+    Tick,
+}
+
+#[allow(dead_code)]
+struct Event {
+    kind: Kind,
+    level: u8,
+    note: Option<Box<String>>,
+    time: u32,
+}
+
+fn main() {
+    println!("{}", size_of::<Event>());
+}
+>>> why
+From 64 bytes to 16: 480 megabytes saved, and four times as many events in each piece of memory the processor fetches.
+
+=== be-2 | The unsafe contract
+goal: Know what `unsafe` allows, what it demands, and who is responsible.
+--- say
+`unsafe` does **not** switch off the borrow checker. It allows five extra things, and the most important are: follow a raw pointer, call an `unsafe` function, and touch a `static mut`.
+
+It means: *here the compiler can't check the rules. I have checked them.*
+--- predict | unsafe
+?? In an `unsafe` block, you try to make two `&mut` to the same variable. What does the compiler say?
+* The same error as always
+- Nothing, `unsafe` allows it :: References keep to the same rules everywhere. Only the five extra powers are added.
+- A warning :: It stays an error.
+>>> why
+A good reason not to fear `unsafe` blocks, but to read them carefully: only a few lines in them are special.
+--- say
+# Undefined behaviour
+Break one of the rules, and you have **undefined behaviour**. That doesn't mean "it crashes". The compiler assumes it *never* happens, and optimises on that basis. The program may work, until an update, and then do something absurd somewhere else entirely.
+
+Some of the rules:
+- no pointer to freed or foreign memory
+- never two `&mut` to the same place, or an `&mut` beside an `&`
+- no invalid values, like a `bool` of 3
+- no data races
+--- say
+# Safe on the outside
+The art is to put the dangerous part into a small module, **so that nobody using it can break the rules**. `Vec`, `String`, `Mutex` and `Rc` are all built that way: `unsafe` inside, safe outside. Every `unsafe` block gets a `// SAFETY:` comment that explains *why* the rules hold.
+--- code
+/// Splits one mutable slice into two that don't overlap.
+fn split<T>(v: &mut [T], mid: usize) -> (&mut [T], &mut [T]) {
+    let len = v.len();
+    assert!(mid <= len);                   // this line makes it sound
+    let p = v.as_mut_ptr();
+    // SAFETY: mid <= len, so both halves lie inside `v`, and they don't
+    // overlap. `v` stays borrowed for as long as the halves exist.
+    unsafe {
+        (
+            std::slice::from_raw_parts_mut(p, mid),
+            std::slice::from_raw_parts_mut(p.add(mid), len - mid),
+        )
+    }
+}
+
+fn main() {
+    let mut v = [1, 2, 3, 4];
+    let (a, b) = split(&mut v, 2);
+    a[0] = b[1] * 10;
+    println!("{v:?}");
+}
+--- predict | unsafe
+?? Somebody deletes the line `assert!(mid <= len)`. All tests still pass. Is that all right?
+* No. Now safe code can cause undefined behaviour with a wrong `mid`
+- Yes, if nobody passes a wrong `mid` :: Then the function would have to be marked `unsafe`, so that callers know they're responsible.
+- Yes, since the tests pass :: Tests can't show that undefined behaviour is absent.
+>>> why
+A safe function has to be safe for **all** inputs. This property is called *soundness*, and it's the most important word in this chapter.
+--- verdict | unsafe
+unsafe fn read(p: *const i32) -> i32 {
+    unsafe { *p }
+}
+
+fn main() {
+    let x = 5;
+    println!("{}", read(&x));
+}
+= E0133
+>>> why
+`unsafe fn` means: there are conditions the compiler doesn't know. Whoever calls it signs for them with an `unsafe` block.
+--- task | unsafe | Make it sound
+This function is offered as safe, but it isn't. Find the inputs that break it, and repair it, without changing the signature or removing the `unsafe` block. Write a `// SAFETY:` comment that is true.
+>>> code
+/// The first and last item, without checking the bounds twice.
+fn ends(v: &[i32]) -> Option<(i32, i32)> {
+    unsafe {
+        let first = *v.get_unchecked(0);
+        let last = *v.get_unchecked(v.len() - 1);
+        Some((first, last))
+    }
+}
+
+fn main() {
+    println!("{:?}", ends(&[1, 2, 3]));
+}
+>>> tests
+#[test] fn normal_ones() { assert_eq!(ends(&[1, 2, 3]), Some((1, 3))); assert_eq!(ends(&[7]), Some((7, 7))); }
+#[test] fn documented() { let own = include_str!(file!()).split("#[cfg(test)]").next().unwrap(); assert!(own.contains("// SAFETY:"), "the block has no SAFETY comment"); assert!(own.contains("unsafe {"), "the unsafe block is gone"); let guard = own.find("is_empty").or(own.find("len() == 0")).or(own.find(".first()")).unwrap_or(usize::MAX); assert!(guard < own.find("unsafe {").unwrap(), "nothing rules out the empty slice before the unsafe block"); }
+#[test] fn the_empty_slice() { let own = include_str!(file!()).split("#[cfg(test)]").next().unwrap(); if own.contains("is_empty") || own.contains("len() == 0") || own.contains(".first()") { assert_eq!(ends(&[]), None); } else { panic!("an empty slice still reads foreign memory"); } }
+>>> hints
+- What are the smallest possible inputs?
+- `if v.is_empty() { return None; }` before the block.
+>>> solution
+/// The first and last item, without checking the bounds twice.
+fn ends(v: &[i32]) -> Option<(i32, i32)> {
+    if v.is_empty() {
+        return None;
+    }
+    // SAFETY: `v` has at least one item, so 0 and len - 1 are in range.
+    unsafe {
+        let first = *v.get_unchecked(0);
+        let last = *v.get_unchecked(v.len() - 1);
+        Some((first, last))
+    }
+}
+
+fn main() {
+    println!("{:?}", ends(&[1, 2, 3]));
+}
+>>> why
+`Some((*v.first()?, *v.last()?))` does the same with no `unsafe` at all, and the compiler makes it just as fast. In real life, that is the right answer.
+
+=== be-3 | Raw pointers
+goal: Build a small Vec, and see how the safe world is made.
+--- say
+`*const T` and `*mut T` are **raw pointers**: only an address. They may be null, point nowhere, and exist in any number. You may *make* one freely. Only *following* it is unsafe.
+--- code
+fn main() {
+    let mut x = 10;
+    let p = &raw mut x;
+    // SAFETY: p points at x, which is alive, and nobody else uses it here.
+    unsafe {
+        *p += 1;
+        p.write(p.read() * 2);
+    }
+    println!("{x}");
+}
+--- predict | rawptr
+?? `let p = 0x1234 as *const i32;`. Is this line dangerous?
+* No, only reading through it would be
+- Yes, and so it needs `unsafe` :: Making an address is harmless.
+- It doesn't compile :: It does, even without `unsafe`.
+>>> why
+The danger lies in following it. That's why `unsafe` is written there, and not where the pointer is made.
+--- say
+# What a Vec is
+An address, a capacity, a length. `push` writes past the last item. If there's no room, it asks for a block twice as large and moves everything over. `drop` drops the items and then returns the block. You know everything that's needed to build it.
+--- predict | rawptr
+?? In `push`, why `ptr.add(len).write(value)` rather than `*ptr.add(len) = value`?
+* `=` would first drop the old value there, and there is none
+- `write` is faster :: That isn't the reason.
+- `=` doesn't work with raw pointers :: It does, but it means "replace".
+>>> why
+Behind the last item lies uninitialised memory. Treating those random bytes as a `String` and freeing it would be a disaster.
+--- task | rawptr | Your own Vec
+Complete `Stack<T>`: `push`, `pop` and `Drop`. The test counts whether every item is dropped exactly once.
+>>> code
+use std::alloc::{alloc, dealloc, realloc, handle_alloc_error, Layout};
+use std::ptr;
+
+struct Stack<T> {
+    ptr: *mut T,
+    cap: usize,
+    len: usize,
+}
+
+impl<T> Stack<T> {
+    fn new() -> Self {
+        assert!(size_of::<T>() != 0, "zero-sized types are left out here");
+        Stack { ptr: ptr::null_mut(), cap: 0, len: 0 }
+    }
+
+    fn grow(&mut self) {
+        let cap = if self.cap == 0 { 4 } else { self.cap * 2 };
+        let new = Layout::array::<T>(cap).unwrap();
+        // SAFETY: T isn't zero-sized, and a non-null ptr came from this
+        // allocator with exactly this old layout.
+        let p = unsafe {
+            if self.cap == 0 {
+                alloc(new)
+            } else {
+                realloc(self.ptr.cast(), Layout::array::<T>(self.cap).unwrap(), new.size())
+            }
+        };
+        if p.is_null() { handle_alloc_error(new); }
+        self.ptr = p.cast();
+        self.cap = cap;
+    }
+
+    fn push(&mut self, value: T) {
+        todo!()
+    }
+
+    fn pop(&mut self) -> Option<T> {
+        todo!()
+    }
+}
+
+// impl Drop here
+
+fn main() {
+}
+>>> tests
+use std::rc::Rc;
+#[test] fn last_in_first_out() { let mut s = Stack::new(); for i in 0..100 { s.push(i); } for i in (0..100).rev() { assert_eq!(s.pop(), Some(i)); } assert_eq!(s.pop(), None); }
+#[test] fn holds_things_that_own_memory() { let mut s = Stack::new(); for i in 0..20 { s.push(format!("item {i}")); } assert_eq!(s.pop().unwrap(), "item 19"); }
+#[test] fn drops_each_item_once() { let r = Rc::new(()); { let mut s = Stack::new(); for _ in 0..10 { s.push(r.clone()); } let got = s.pop(); assert_eq!(Rc::strong_count(&r), 11); drop(got); assert_eq!(Rc::strong_count(&r), 10); } assert_eq!(Rc::strong_count(&r), 1); }
+#[test] fn gives_the_block_back() { let own = include_str!(file!()).split("#[cfg(test)]").next().unwrap(); assert!(own.matches("dealloc(").count() >= 1, "the memory is never returned"); { let _empty: Stack<u8> = Stack::new(); } }
+>>> hints
+- `push`: grow if `len == cap`, then `unsafe { self.ptr.add(self.len).write(value) }`, then `len += 1`.
+- `pop`: `len -= 1` first, then `Some(unsafe { self.ptr.add(self.len).read() })`. `read` moves the value out.
+- `drop`: `while self.pop().is_some() {}` drops the items. Then, if `cap > 0`, `dealloc` with the same layout.
+>>> solution
+use std::alloc::{alloc, dealloc, realloc, handle_alloc_error, Layout};
+use std::ptr;
+
+struct Stack<T> {
+    ptr: *mut T,
+    cap: usize,
+    len: usize,
+}
+
+impl<T> Stack<T> {
+    fn new() -> Self {
+        assert!(size_of::<T>() != 0, "zero-sized types are left out here");
+        Stack { ptr: ptr::null_mut(), cap: 0, len: 0 }
+    }
+
+    fn grow(&mut self) {
+        let cap = if self.cap == 0 { 4 } else { self.cap * 2 };
+        let new = Layout::array::<T>(cap).unwrap();
+        // SAFETY: T isn't zero-sized, and a non-null ptr came from this
+        // allocator with exactly this old layout.
+        let p = unsafe {
+            if self.cap == 0 {
+                alloc(new)
+            } else {
+                realloc(self.ptr.cast(), Layout::array::<T>(self.cap).unwrap(), new.size())
+            }
+        };
+        if p.is_null() { handle_alloc_error(new); }
+        self.ptr = p.cast();
+        self.cap = cap;
+    }
+
+    fn push(&mut self, value: T) {
+        if self.len == self.cap {
+            self.grow();
+        }
+        // SAFETY: len < cap, so the slot is inside our block and unused.
+        unsafe { self.ptr.add(self.len).write(value) };
+        self.len += 1;
+    }
+
+    fn pop(&mut self) -> Option<T> {
+        if self.len == 0 {
+            return None;
+        }
+        self.len -= 1;
+        // SAFETY: this slot was written by push, and since len has
+        // shrunk, nobody will read it a second time.
+        Some(unsafe { self.ptr.add(self.len).read() })
+    }
+}
+
+impl<T> Drop for Stack<T> {
+    fn drop(&mut self) {
+        while self.pop().is_some() {}
+        if self.cap > 0 {
+            // SAFETY: the block came from alloc/realloc with this layout.
+            unsafe { dealloc(self.ptr.cast(), Layout::array::<T>(self.cap).unwrap()) };
+        }
+    }
+}
+
+fn main() {
+}
+>>> why
+Forty lines, and all of ownership is in them. `Vec` does more, but nothing that you couldn't follow now. Look it up: the standard library is good reading.
+
+=== be-4 | Talking to C
+goal: Call C from Rust and Rust from C, and wrap it safely.
+--- say
+The world runs on C libraries. Rust speaks C's language directly, with no cost in between. You describe the foreign function, and the linker does the rest.
+--- code
+use std::ffi::{c_char, c_int, CStr, CString};
+
+unsafe extern "C" {
+    fn strlen(s: *const c_char) -> usize;
+    safe fn abs(n: c_int) -> c_int;            // nothing can go wrong here
+}
+
+/// A safe coat around it.
+fn c_len(s: &str) -> Option<usize> {
+    let c = CString::new(s).ok()?;             // None if there's a zero byte inside
+    // SAFETY: c ends in a zero byte and lives until after the call.
+    Some(unsafe { strlen(c.as_ptr()) })
+}
+
+fn main() {
+    println!("{} {:?} {:?}", abs(-7), c_len("spore"), c_len("a\0b"));
+    let hello = c"written in C style";
+    println!("{}", CStr::to_str(hello).unwrap().len());
+}
+--- say
+C text ends in a zero byte, and Rust text doesn't. Hence two types for the border: `CString` owns, `CStr` borrows. You know the pair already.
+--- predict | ffi
+?? `let p = CString::new("hi").unwrap().as_ptr();` and then a C function gets `p`. What's wrong?
+* The `CString` is dropped at the end of the line, so `p` dangles
+- Nothing :: The `CString` belongs to nobody after that line.
+- `as_ptr` copies the text :: It returns only an address.
+>>> why
+The most famous mistake at this border. A raw pointer has no lifetime, so the compiler can't stop you. Give the `CString` a name.
+--- say
+The other way round: `#[unsafe(no_mangle)] pub extern "C" fn` gives a Rust function a name and a form that C can find. Python, Swift and Kotlin can call it too.
+
+- structs that cross over need `#[repr(C)]`
+- whoever allocated something must free it
+- a panic must not cross the border: it would end the program
+--- predict | ffi
+?? A Rust library gives C a `*mut Thing` made with `Box::into_raw`. How is it freed?
+* C calls a Rust function that does `drop(Box::from_raw(p))`
+- C calls `free(p)` :: Two allocators that know nothing about each other. That may seem to work for a while.
+- By itself, when C is finished :: C doesn't know ownership.
+>>> why
+`into_raw` gives ownership away, and `from_raw` takes it back. Always offer such functions in pairs: `thing_new`, `thing_free`.
+--- task | ffi | A counter for C
+Offer a counter that C could use: `counter_new()`, `counter_add(p, n)` returning the new value, and `counter_free(p)`. If `p` is null, `counter_add` returns -1, and `counter_free` does nothing.
+>>> code
+pub struct Counter {
+    n: i64,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn counter_new() -> *mut Counter {
+    std::ptr::null_mut()
+}
+
+// counter_add and counter_free: both `pub unsafe extern "C" fn`
+
+fn main() {
+}
+>>> tests
+#[test] fn counts() { let p = counter_new(); assert!(!p.is_null()); unsafe { assert_eq!(counter_add(p, 5), 5); assert_eq!(counter_add(p, -2), 3); counter_free(p); } }
+#[test] fn null_is_harmless() { unsafe { assert_eq!(counter_add(std::ptr::null_mut(), 1), -1); counter_free(std::ptr::null_mut()); } }
+#[test] fn c_can_find_them() { let own = include_str!(file!()).split("#[cfg(test)]").next().unwrap(); assert!(own.matches("no_mangle").count() >= 3, "all three need no_mangle"); }
+>>> hints
+- `Box::into_raw(Box::new(Counter { n: 0 }))`
+- `unsafe { p.as_mut() }` turns a raw pointer into an `Option<&mut Counter>`, with `None` for null.
+>>> solution
+pub struct Counter {
+    n: i64,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn counter_new() -> *mut Counter {
+    Box::into_raw(Box::new(Counter { n: 0 }))
+}
+
+/// # Safety
+/// `p` must be null, or come from `counter_new` and not be freed yet.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn counter_add(p: *mut Counter, n: i64) -> i64 {
+    // SAFETY: promised by the caller, see above.
+    match unsafe { p.as_mut() } {
+        Some(c) => {
+            c.n += n;
+            c.n
+        }
+        None => -1,
+    }
+}
+
+/// # Safety
+/// As for `counter_add`, and `p` must not be used afterwards.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn counter_free(p: *mut Counter) {
+    if !p.is_null() {
+        // SAFETY: p came from Box::into_raw, and is given back only once.
+        drop(unsafe { Box::from_raw(p) });
+    }
+}
+
+fn main() {
+}
+
+=== be-5 | Macros
+goal: Write code that writes code, and know when a function would be better.
+--- say
+A macro takes a piece of *source code* and returns another, before types are even looked at. That's why `println!` may have any number of arguments, and `vec![1, 2, 3]` can exist. You recognise them by the `!`.
+--- code
+macro_rules! map {
+    ( $( $key:expr => $value:expr ),* $(,)? ) => {{
+        let mut m = std::collections::BTreeMap::new();
+        $( m.insert($key, $value); )*
+        m
+    }};
+}
+
+fn main() {
+    let ages = map! { "ann" => 34, "bo" => 9 };
+    println!("{ages:?}");
+}
+--- say
+It reads like a `match` over source code. On the left stands a pattern:
+
+- `$key:expr` catches an expression and names it. There is also `ident`, `ty`, `tt` and others.
+- `$( … ),*` means: any number of these, with commas between
+- `$(,)?` allows a comma at the end
+
+On the right is what gets put in place, and `$( … )*` repeats once for each catch.
+--- predict | macro
+macro_rules! max {
+    ($x:expr) => { $x };
+    ($x:expr, $($rest:expr),+) => {{
+        let a = $x;
+        let b = max!($($rest),+);
+        if a > b { a } else { b }
+    }};
+}
+
+fn main() {
+    println!("{}", max!(3, 9, 4));
+}
+?? What does this print?
+* 9
+- 3 :: The first arm fits only when there's a single argument.
+- It never ends :: Each call has one argument less.
+>>> why
+A macro may call itself. It is recursion at compile time: `max!(3, 9, 4)` becomes a nested `if`, and nothing of the macro remains.
+--- predict | macro
+macro_rules! double {
+    ($x:expr) => { $x + $x };
+}
+
+fn main() {
+    let mut n = 1;
+    let mut next = || { n += 1; n };
+    println!("{}", double!(next()));
+}
+?? `next()` returns 2 and then 3. What does this print?
+* 5
+- 4 :: `$x` is inserted *twice* as code, so `next()` runs twice.
+>>> why
+Macros move code, not values. Bind each argument to a variable first, as `max!` does above, and it will run only once.
+--- say
+# The other kind
+`#[derive(Debug)]` and `#[tokio::main]` are **procedural macros**: Rust programs that run inside the compiler and turn code into code. They live in a crate of their own, and are usually written with `syn` and `quote`. In the Bench you can ask what a macro turned into: *Tools*, *Expand macros*.
+
+**Use a macro only when a function can't do it**: for a variable number of arguments, for new syntax, or to write the same `impl` for many types. Macros are harder to read, and their errors are worse.
+--- fill | macro
+ask: The same `impl` for many types, which is the most common use in real code.
+out: 1 8
+chips: expr | $T:expr | $()
+trait Bytes { fn bytes() -> usize; }
+
+⟦macro_rules!⟧ sized {
+    ($(⟦$T:ty⟧),*) => {
+        $(
+            impl Bytes for ⟦$T⟧ {
+                fn bytes() -> usize { size_of::<$T>() }
+            }
+        )⟦*⟧
+    };
+}
+
+sized!(u8, u16, u32, u64);
+
+fn main() {
+    println!("{} {}", u8::bytes(), u64::bytes());
+}
+>>> why
+The standard library does exactly this for all of its number types.
+--- task | macro | Assert with a story
+Write `check!(condition)` and `check!(condition, "message {}", args…)`. Both give a `Result<(), String>`: `Ok(())` if it holds, and otherwise an `Err` with the message. Without a message, the text is `failed: ` followed by the source code of the condition. `stringify!($c)` gives you that.
+>>> code
+macro_rules! check {
+    ($c:expr) => {
+        Ok::<(), String>(())
+    };
+}
+
+fn main() {
+    println!("{:?}", check!(1 + 1 == 2));
+}
+>>> tests
+#[test] fn holds() { let r: Result<(), String> = check!(1 + 1 == 2); assert_eq!(r, Ok(())); }
+#[test] fn shows_the_code() { let n = 5; let r: Result<(), String> = check!(n < 3); assert_eq!(r, Err("failed: n < 3".into())); }
+#[test] fn own_message() { let n = 5; let r: Result<(), String> = check!(n < 3, "{} is too big, not {}", n, "ok"); assert_eq!(r, Err("5 is too big, not ok".into())); }
+#[test] fn a_comma_at_the_end() { let r: Result<(), String> = check!(false, "no",); assert_eq!(r, Err("no".into())); }
+>>> hints
+- Two arms. The second: `($c:expr, $($arg:tt)+)`
+- `format!($($arg)+)` passes on everything after the comma as it is, including a trailing comma.
+>>> solution
+macro_rules! check {
+    ($c:expr) => {
+        check!($c, "failed: {}", stringify!($c))
+    };
+    ($c:expr, $($arg:tt)+) => {
+        if $c { Ok::<(), String>(()) } else { Err(format!($($arg)+)) }
+    };
+}
+
+fn main() {
+    println!("{:?}", check!(1 + 1 == 2));
+}
+>>> why
+You came here from `println!("Hello.")`, which looked like magic then. Now you could write it.

@@ -1,0 +1,529 @@
+=== bo-1 | Lending
+goal: Let a function use a value without giving the value away.
+--- say
+Handing a value over and asking for it back is tiring. Most of the time a function only wants to *look*. So lend it: write `&`.
+
+`&word` makes a **reference**. It is an address and nothing more. Whoever holds it can use the value but doesn't own it, so nothing is dropped when the reference goes away.
+--- lens
+The orange arrow is ownership. The teal one is a borrow.
+???
+fn length(s: &String) -> usize {
+    s.len()
+}
+
+fn main() {
+    let word = String::from("lichen");
+    let n = length(&word);
+    println!("{word} has {n}");
+}
+>>> line 6
+`word` owns the text.
+>>> line 7
+`s` came and went. It only pointed at `word`, so when `s` disappeared nothing else did. `word` still owns its text.
+--- predict | shared
+?? In `fn length(s: &String)`, what happens to the text when `s` goes out of scope?
+* Nothing
+- It is freed :: Only an owner frees. `s` is a borrower.
+- It moves back to the caller :: It never left.
+>>> why
+Giving back a borrowed thing takes no action at all. The address is simply forgotten.
+--- say
+You can hand out as many shared references as you like. If everybody only looks, nobody gets in anybody's way.
+--- verdict | shared
+fn main() {
+    let word = String::from("moss");
+    let a = &word;
+    let b = &word;
+    println!("{a} {b} {word}");
+}
+= ok
+>>> why
+Three ways to read one value, all fine at the same time.
+--- verdict | shared
+fn add_dot(s: &String) {
+    s.push('.');
+}
+= E0596
+>>> why
+A shared reference may look but not touch. `push` changes the text, and nobody who lent out a `&String` agreed to that.
+--- fill | shared
+ask: `print_twice` should leave its caller's text alone.
+out: fern ⏎ fern ⏎ still here: fern
+chips: String | *s | mut
+fn print_twice(s: ⟦&String⟧) {
+    println!("{s}");
+    println!("{s}");
+}
+
+fn main() {
+    let plant = String::from("fern");
+    print_twice(⟦&plant⟧);
+    println!("still here: {}", ⟦plant⟧);
+}
+>>> why
+The signature says "I'll only borrow it", and the call says "here, borrow it". Both sides are visible. Nothing is lent by accident.
+--- task | shared | Stop giving it away
+This is the program from the last chapter that ate its lunch. Make `describe` borrow, so that `main` compiles as it stands… nearly. You will have to touch the calls as well.
+>>> code
+fn describe(food: String) {
+    println!("looks like {food}");
+}
+
+fn main() {
+    let lunch = String::from("soup");
+    describe(lunch);
+    describe(lunch);
+    println!("eating {lunch}");
+}
+>>> out
+looks like soup
+looks like soup
+eating soup
+>>> hints
+- Change the parameter's type first. Then listen to what the compiler says about the calls.
+>>> solution
+fn describe(food: &String) {
+    println!("looks like {food}");
+}
+
+fn main() {
+    let lunch = String::from("soup");
+    describe(&lunch);
+    describe(&lunch);
+    println!("eating {lunch}");
+}
+
+=== bo-2 | Lending with a pen
+goal: Let a function change your value, on purpose and in plain sight.
+--- say
+Sometimes the borrower should make changes. That takes a different kind of reference: `&mut`, an **exclusive** borrow. All three places have to agree: the variable is `mut`, the call says `&mut`, and the parameter says `&mut`.
+--- lens
+Pink means exclusive.
+???
+fn grow(s: &mut String) {
+    s.push_str("room");
+}
+
+fn main() {
+    let mut word = String::from("mush");
+    grow(&mut word);
+    println!("{word}");
+}
+>>> line 7
+`grow` wrote through the reference, straight into `word`. Ownership never moved.
+--- say
+That call reads `grow(&mut word)`. You can see, without opening `grow`, that `word` may be different afterwards. Many languages hide this. Rust puts it on the page.
+--- say
+# Following a reference
+To reach the value behind a reference, use `*`. Method calls do it for you, so you mostly need it to change simple values.
+--- code
+fn add_one(n: &mut i32) {
+    *n += 1;       // go to where n points, and add 1 there
+}
+
+fn main() {
+    let mut count = 41;
+    add_one(&mut count);
+    println!("{count}");
+}
+--- verdict | excl
+fn main() {
+    let word = String::from("a");
+    let r = &mut word;
+    r.push('b');
+}
+= E0596
+>>> why
+`word` isn't declared `mut`, so nobody may change it, not even its owner. You can't lend out a right you haven't got.
+--- predict | excl
+fn main() {
+    let mut a = 1;
+    let r = &mut a;
+    *r += 10;
+    *r *= 2;
+    println!("{a}");
+}
+?? What does this print?
+* 22
+- 1 :: `r` isn't a copy. Writing through it changes `a`.
+- 12 :: The steps are add 10, then double.
+>>> why
+`r` is another way to reach the same place in memory.
+--- task | excl | Swap purses
+Write `transfer`, which moves `amount` from one purse to the other. If there isn't enough in `from`, change nothing.
+>>> code
+fn transfer(from: &mut u32, to: &mut u32, amount: u32) {
+}
+
+fn main() {
+    let (mut ann, mut ben) = (50, 5);
+    transfer(&mut ann, &mut ben, 20);
+    println!("{ann} {ben}");
+}
+>>> tests
+#[test] fn money_moves() { let (mut a, mut b) = (50, 5); transfer(&mut a, &mut b, 20); assert_eq!((a, b), (30, 25)); }
+#[test] fn nothing_happens_when_short() { let (mut a, mut b) = (10, 5); transfer(&mut a, &mut b, 20); assert_eq!((a, b), (10, 5)); }
+#[test] fn everything_can_go() { let (mut a, mut b) = (10, 0); transfer(&mut a, &mut b, 10); assert_eq!((a, b), (0, 10)); }
+>>> hints
+- `*from` is the number itself. Compare it with `amount` first.
+- `*from -= amount;` changes the caller's purse.
+>>> solution
+fn transfer(from: &mut u32, to: &mut u32, amount: u32) {
+    if *from >= amount {
+        *from -= amount;
+        *to += amount;
+    }
+}
+
+fn main() {
+    let (mut ann, mut ben) = (50, 5);
+    transfer(&mut ann, &mut ben, 20);
+    println!("{ann} {ben}");
+}
+>>> why
+Try calling `transfer(&mut ann, &mut ann, 5)` in the Bench. Paying yourself is a classic source of bugs, and here it doesn't compile.
+
+=== bo-3 | Many readers or one writer
+goal: Know the one rule behind most borrow errors, and why it exists.
+--- say
+Here is the rule at the heart of Rust. At any moment, a value may have
+
+**any number of shared borrows, or exactly one exclusive borrow. Never both.**
+
+It isn't there for tidiness. Look at what it prevents.
+--- scene | grow
+A `Vec` is a list that can grow. Push a few items, take a reference to the first one, and then push until the buffer is full.
+--- say
+In C++ that bug compiles. The reference keeps pointing at the old buffer, the program reads freed memory, and it may even look right until the day it doesn't. In Rust it is a compile error, and `rustc` tells the same story you just saw.
+--- verdict | alias
+fn main() {
+    let mut v = vec![1, 2, 3];
+    let first = &v[0];
+    v.push(4);
+    println!("{first}");
+}
+= E0502
+>>> why
+Read the three labels in order. A shared borrow starts, then something needs exclusive access, then the shared borrow is *used later*. All three are necessary. Remove any one and it compiles.
+--- say
+Notice how general this is. Whenever one part of a program changes something that another part is in the middle of reading, there is trouble: a loop over a list that is being altered, a cache updated behind your back, two threads writing the same number. It is one bug wearing many costumes, and one rule stops them all.
+--- predict | alias
+?? A function takes `data: &mut Vec<i32>`. What can the author of that function rely on?
+* Nobody else can read or change `data` while it runs
+- `data` isn't empty :: The type says nothing about its contents.
+- Other parts of the program can still read `data` :: Exclusive means nobody else, readers included.
+>>> why
+Both sides are protected. The function can work without surprises, and the caller can see that it handed over control for a moment.
+--- verdict | alias
+fn main() {
+    let mut names = vec![String::from("a"), String::from("b")];
+    for name in &names {
+        if name == "a" {
+            names.push(String::from("c"));
+        }
+    }
+}
+= E0502
+>>> why
+The loop is reading `names` the whole time it runs, so the `push` in the middle overlaps with it. Java throws an exception for this at run time. Rust tells you now.
+--- task | alias | Decide first, act later
+Add a `"c"` to the list for each `"a"` already in it. The straightforward version doesn't compile.
+>>> code
+fn extend(names: &mut Vec<String>) {
+    for name in names.iter() {
+        if name == "a" {
+            names.push(String::from("c"));
+        }
+    }
+}
+
+fn main() {
+    let mut v = vec![String::from("a"), String::from("b"), String::from("a")];
+    extend(&mut v);
+    println!("{v:?}");
+}
+>>> tests
+fn v(s: &[&str]) -> Vec<String> { s.iter().map(|x| x.to_string()).collect() }
+#[test] fn one_c_for_each_a() { let mut n = v(&["a", "b", "a"]); extend(&mut n); assert_eq!(n, v(&["a", "b", "a", "c", "c"])); }
+#[test] fn none_without_an_a() { let mut n = v(&["b"]); extend(&mut n); assert_eq!(n, v(&["b"])); }
+#[test] fn an_empty_list() { let mut n = v(&[]); extend(&mut n); assert!(n.is_empty()); }
+>>> hints
+- What do you need to know from the loop before you change anything? Only a number.
+- Count first, in one loop. Push afterwards, in another.
+>>> solution
+fn extend(names: &mut Vec<String>) {
+    let mut found = 0;
+    for name in names.iter() {
+        if name == "a" {
+            found += 1;
+        }
+    }
+    for _ in 0..found {
+        names.push(String::from("c"));
+    }
+}
+
+fn main() {
+    let mut v = vec![String::from("a"), String::from("b"), String::from("a")];
+    extend(&mut v);
+    println!("{v:?}");
+}
+>>> why
+"Read, decide, then write" solves a large share of borrow errors, and usually reads better too. The compiler nudged you towards the clearer design.
+
+=== bo-4 | When a borrow ends
+goal: See borrows as spans between lines, and move the lines.
+--- say
+A borrow isn't tied to braces. It starts where the reference is made and ends at the reference's **last use**. Two borrows are in conflict only if those spans overlap.
+--- scene | borrows
+Stretch each borrow and change its kind. Find all the combinations that are allowed.
+--- verdict | nll
+fn main() {
+    let mut v = vec![1, 2, 3];
+    let first = &v[0];
+    println!("{first}");
+    v.push(4);
+    println!("{v:?}");
+}
+= ok
+>>> why
+It is almost the program from the last lesson. The only difference is that `first` is used for the last time *before* the push. Its borrow is over by then, so `push` has the vector to itself.
+--- verdict | nll
+fn main() {
+    let mut s = String::from("a");
+    let r1 = &mut s;
+    let r2 = &mut s;
+    r1.push('b');
+    r2.push('c');
+}
+= E0499
+>>> why
+`r1` is used on line 5, after `r2` was made on line 4. The spans overlap, and both are exclusive.
+--- order | nll
+Arrange these so the program compiles and prints `ab` and then `abc`.
+???
+fn main() {
+    let mut s = String::from("a");
+    let r = &mut s;
+    r.push('b');
+    println!("{s}");
+    s.push('c');
+    println!("{s}");
+}
+>>> decoys
+    r.push('c');
+>>> why
+Once `r` has been used for the last time, `s` belongs to `main` alone again.
+--- say
+# A way of thinking
+When the borrow checker complains, don't try things at random. Ask three questions:
+
+- Where does the first borrow start?
+- Where is it **last used**?
+- What happens in between?
+
+Then move the last use up, or the change down. If neither can move, the design needs a thought: perhaps you should copy out a small piece, or decide first and act later.
+--- predict | nll
+fn main() {
+    let mut scores = vec![3, 9, 5];
+    let best = *scores.iter().max().unwrap();
+    scores.push(best + 1);
+    println!("{scores:?}");
+}
+?? `best` came from `scores`, and `scores` is changed on the next line. What happens?
+* [3, 9, 5, 10]
+- It's rejected, `scores` is still borrowed :: Look at the `*`. What is the type of `best`?
+- [3, 9, 5] :: `push` did run.
+>>> why
+The `*` followed the reference and copied the number out. `best` is a plain `i32` with no tie to `scores`, so the borrow ended on line 3.
+--- task | nll | Move one line
+Make this compile without adding or removing anything. Just change the order of the lines in `main`.
+
+It should print `first is 10`, then `4 items`.
+>>> code
+fn main() {
+    let mut items = vec![10, 20, 30];
+    let first = &items[0];
+    items.push(40);
+    println!("first is {first}");
+    println!("{} items", items.len());
+}
+>>> out
+first is 10
+4 items
+>>> hints
+- Where is `first` used for the last time? Can that come earlier?
+>>> solution
+fn main() {
+    let mut items = vec![10, 20, 30];
+    let first = &items[0];
+    println!("first is {first}");
+    items.push(40);
+    println!("{} items", items.len());
+}
+
+=== bo-5 | Slices
+goal: Borrow part of something, and write functions that accept more.
+--- say
+A **slice** is a reference to a stretch of something bigger. It holds an address and a length. `&v[1..3]` views two items of `v` in place, without copying anything.
+--- lens
+`mid` points *into* the buffer that `v` owns.
+???
+fn main() {
+    let v = vec![10, 20, 30, 40];
+    let mid = &v[1..3];
+    let total = mid[0] + mid[1];
+    println!("{total}");
+}
+--- say
+A slice of text has a type of its own, `&str`. Text written in your program, like `"moss"`, is a `&str` too: it points at letters stored inside the program itself.
+
+So there are two main text types, and the difference is the one you know already:
+
+- `String` **owns** its letters, on the heap. It can grow.
+- `&str` **borrows** letters from somewhere. It is only a view.
+--- predict | slice
+fn main() {
+    let s = String::from("rust fungus");
+    let a = &s[..4];
+    let b = &s[5..];
+    println!("{b} {a}");
+}
+?? What does this print?
+* fungus rust
+- rust fungus :: `b` comes first in the `println!`.
+- fungus rus :: `..4` gives four letters, 0 to 3.
+>>> why
+`..4` means from the start, and `5..` means to the end. Two views into one piece of text, both reading, no copies.
+--- say
+# Ask for the slice
+If your function only reads text, take `&str`, not `&String`. It then accepts both a borrowed `String` and a literal. In the same way, prefer `&[T]` to `&Vec<T>`.
+--- code
+fn vowels(text: &str) -> usize {
+    text.chars().filter(|c| "aeiou".contains(*c)).count()
+}
+
+fn main() {
+    let owned = String::from("mycelium");
+    println!("{}", vowels(&owned));       // a whole String
+    println!("{}", vowels("hyphae"));     // a literal
+    println!("{}", vowels(&owned[..3]));  // a part
+}
+--- verdict | slice
+fn first_word(s: &str) -> &str {
+    s.split(' ').next().unwrap_or("")
+}
+
+fn main() {
+    let mut text = String::from("hello world");
+    let word = first_word(&text);
+    text.clear();
+    println!("{word}");
+}
+= E0502
+>>> why
+The word is a view into `text`. Clearing `text` would leave `word` looking at nothing. The signature `&str -> &str` tells the compiler that the result comes from the input, so it kept `text` borrowed for as long as `word` was in use.
+--- task | slice | The longest word
+Write `longest`, which returns the longest word in a text, without copying it. If two are equally long, return the first. `text.split_whitespace()` gives you the words in a `for` loop.
+>>> code
+fn longest(text: &str) -> &str {
+    ""
+}
+
+fn main() {
+    println!("{}", longest("a small mushroom grew"));
+}
+>>> tests
+#[test] fn finds_it() { assert_eq!(longest("a small mushroom grew"), "mushroom"); }
+#[test] fn first_one_wins_a_tie() { assert_eq!(longest("abc xyz"), "abc"); }
+#[test] fn empty_text() { assert_eq!(longest(""), ""); }
+#[test] fn it_is_a_view_not_a_copy() { let s = String::from("one three"); assert_eq!(longest(&s).as_ptr(), s[4..].as_ptr()); }
+>>> hints
+- Keep the best word so far in a `let mut best = "";`
+- Replace it only if the new one is strictly longer. That settles ties.
+>>> solution
+fn longest(text: &str) -> &str {
+    let mut best = "";
+    for word in text.split_whitespace() {
+        if word.len() > best.len() {
+            best = word;
+        }
+    }
+    best
+}
+
+fn main() {
+    println!("{}", longest("a small mushroom grew"));
+}
+
+=== bo-6 | No dangling
+goal: Know why some references can't be returned, and what to return instead.
+--- say
+A reference must never outlive the thing it points to. That is all a *lifetime* error ever says.
+--- scene | outlive
+Stretch the life of `x` and the need for `r`. When is it safe?
+--- verdict | dangle
+fn make() -> &String {
+    let s = String::from("new");
+    &s
+}
+= E0106
+>>> why
+`s` is dropped when `make` ends, so there would be nothing left to point at. The compiler asks first where a returned reference could come from, because this function borrows nothing it could pass on. The answer is to return the `String` itself.
+--- say
+The cure is nearly always to **return the owned value**. Moving it out is cheap, just three numbers.
+--- code
+fn make() -> String {
+    let s = String::from("new");
+    s
+}
+
+fn main() {
+    println!("{}", make());
+}
+--- predict | dangle
+?? Which of these functions could possibly be written?
+* `fn first(v: &[i32]) -> &i32`
+- `fn fresh() -> &i32` :: Borrowed from whom? It has no input to borrow from.
+- `fn gone(s: String) -> &str` :: `s` is owned here, so it is dropped when the function ends.
+>>> why
+A returned reference must point into something that outlives the call. That means something the caller lent you.
+--- verdict | dangle
+fn main() {
+    let r;
+    {
+        let x = 5;
+        r = &x;
+    }
+    println!("{r}");
+}
+= E0597
+>>> why
+*`x` does not live long enough.* The second label shows where `x` dies, and the third shows where you still wanted it.
+--- task | dangle | Who should own it?
+This function wants to return a view of text that it made itself. Fix it by changing the signature and the last line.
+>>> code
+fn initials(first: &str, last: &str) -> &str {
+    let text = format!("{}{}", &first[..1], &last[..1]);
+    &text
+}
+
+fn main() {
+    println!("{}", initials("Ada", "Lovelace"));
+}
+>>> tests
+#[test] fn ada() { assert_eq!(initials("Ada", "Lovelace"), "AL"); }
+#[test] fn grace() { assert_eq!(initials("Grace", "Hopper"), "GH"); }
+>>> hints
+- `text` is created inside the function. Who will own it when the function is over?
+>>> solution
+fn initials(first: &str, last: &str) -> String {
+    let text = format!("{}{}", &first[..1], &last[..1]);
+    text
+}
+
+fn main() {
+    println!("{}", initials("Ada", "Lovelace"));
+}
+>>> why
+You now know the whole model: one owner, borrows that never outlive it, many readers or one writer. Nothing later in Rust breaks these rules. Everything later is built on top of them.

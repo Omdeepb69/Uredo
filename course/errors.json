@@ -1,0 +1,671 @@
+[
+{
+"code": "E0382",
+"title": "It was given away",
+"skill": "move",
+"saw": "A value moved to a new owner, by an assignment, a function call or a closure. Afterwards you used the old name. rustc marks both places: where it moved, and where you wanted it again.",
+"rule": "Two owners would free the same memory twice. So a move leaves the old name empty, and using an empty name is an error.",
+"ask": [
+"Who should own this value when all is done?",
+"Did the function you called need to keep it, or only to look at it?",
+"Would the program make sense if the two lines changed places?"
+],
+"ways": [
+"Lend it with `&` where the receiver only needs to look.",
+"Use it first, move it last.",
+"Have the function return it when it is finished.",
+"`clone()` it, if you truly need two independent values."
+]
+},
+{
+"code": "E0499",
+"title": "Two exclusive borrows at once",
+"skill": "excl",
+"saw": "You made a `&mut`, then made another to the same thing while the first was still going to be used.",
+"rule": "`&mut` is a promise that nobody else can touch the value. Two at once would make both promises false.",
+"ask": [
+"Where is the last use of the first borrow?",
+"Do both need to exist at the same time?",
+"Are they really borrowing two different parts?"
+],
+"ways": [
+"Finish with the first before starting the second.",
+"Borrow separate fields, or use `split_at_mut` for separate parts of a slice.",
+"Put the whole change inside one method."
+]
+},
+{
+"code": "E0502",
+"title": "Reading and changing overlap",
+"skill": "alias",
+"saw": "A shared borrow was still going to be used when something tried to change the value, or the other way round. A method that changes its receiver, like `push`, counts as an exclusive borrow.",
+"rule": "A reader was promised that the value would hold still. `push` might move a whole Vec's buffer, and the reader would be left pointing at freed memory.",
+"ask": [
+"Which line is the last to use the shared borrow?",
+"Could you take what you need out of it, a number or a copy, before changing the value?",
+"Could you decide what to change first, and change it afterwards?"
+],
+"ways": [
+"Move the last use of the reader above the change.",
+"Copy out the small thing you need instead of holding a reference.",
+"Collect the changes in one pass, apply them in the next.",
+"Keep an index, not a reference."
+]
+},
+{
+"code": "E0505",
+"title": "Moved while someone was looking",
+"skill": "alias",
+"saw": "A value was moved, or dropped, while a reference to it was still going to be used.",
+"rule": "After a move the old place is empty, so the reference would point at nothing.",
+"ask": [
+"Who still needs the reference after the move?",
+"Does the receiver need to own it?"
+],
+"ways": [
+"Finish with the reference first.",
+"Pass a borrow instead of the value.",
+"Clone the part you need to keep."
+]
+},
+{
+"code": "E0506",
+"title": "Changed while borrowed",
+"skill": "alias",
+"saw": "You assigned to a variable while a reference to it was still in use.",
+"rule": "The holder of a shared reference was promised a value that stays the same.",
+"ask": [
+"Is the reference still needed after the assignment?"
+],
+"ways": [
+"Read what you need before assigning.",
+"Copy the old value into a variable of its own."
+]
+},
+{
+"code": "E0596",
+"title": "This borrow may only look",
+"skill": "excl",
+"saw": "You tried to change something through a name or a reference that isn't mutable.",
+"rule": "Change has to be visible at every step: the variable says `mut`, the borrow says `&mut`, the parameter says `&mut`. A reader can then trust anything that lacks it.",
+"ask": [
+"Which link in the chain is missing its `mut`?",
+"Should this code be changing the value at all?"
+],
+"ways": [
+"Declare the variable with `let mut`.",
+"Take `&mut self` or `&mut T` in the signature.",
+"Return a new value instead of changing the old one."
+]
+},
+{
+"code": "E0597",
+"title": "It doesn't live long enough",
+"skill": "life",
+"saw": "A reference is still needed after the thing it points to has been dropped.",
+"rule": "The reference would point at freed memory. In C this is a use-after-free. Here it doesn't compile.",
+"ask": [
+"Which scope does the owner belong to?",
+"Who needs the value for the longest time? Shouldn't they own it?"
+],
+"ways": [
+"Declare the owner in the outer scope.",
+"Move the value out instead of a reference to it.",
+"Return an owned type, such as `String` rather than `&str`."
+]
+},
+{
+"code": "E0515",
+"title": "A reference to something about to vanish",
+"skill": "dangle",
+"saw": "The function returns a reference to one of its own local variables, or to a temporary value.",
+"rule": "Locals are dropped when the function returns. The reference would be dangling the moment the caller got it.",
+"ask": [
+"Who created this data? Who is left to own it afterwards?"
+],
+"ways": [
+"Return the owned value itself.",
+"Let the caller pass in something to fill.",
+"Return a reference to a part of a parameter, not of a local."
+]
+},
+{
+"code": "E0716",
+"title": "A temporary was dropped too early",
+"skill": "life",
+"saw": "A value that never got a name was borrowed. Unnamed values are dropped at the end of their statement, and the borrow is used after that.",
+"rule": "A reference must never outlive its target, even one you can't see a name for.",
+"ask": [
+"What is the unnamed value in the marked expression?"
+],
+"ways": [
+"Give it a name with `let`, on a line of its own."
+]
+},
+{
+"code": "E0106",
+"title": "Rust can't tell where this reference comes from",
+"skill": "life",
+"saw": "A reference in a signature or a struct has no lifetime, and there is more than one possible source for it, or none.",
+"rule": "Callers must know how long the result stays valid without reading the function's body.",
+"ask": [
+"Which input is the output borrowed from?",
+"Would it be simpler to return something owned?"
+],
+"ways": [
+"Tie output to input: `fn f<'a>(x: &'a str, y: &str) -> &'a str`.",
+"Give a struct that borrows a lifetime: `struct View<'a> { text: &'a str }`.",
+"Own the data instead: `String`."
+]
+},
+{
+"code": "E0621",
+"title": "The signature promises less than the body needs",
+"skill": "life",
+"saw": "The body returns or stores a reference whose lifetime the signature doesn't connect.",
+"rule": "Callers rely on the signature alone, so it has to say everything the body does.",
+"ask": [
+"Which parameter ends up in the result?"
+],
+"ways": [
+"Put the same lifetime on that parameter and on the result."
+]
+},
+{
+"code": "E0373",
+"title": "The closure might outlive what it borrows",
+"skill": "thread",
+"saw": "A closure borrows a local variable, but may run after this function has ended, typically in a new thread.",
+"rule": "The thread could still be reading when the variable's frame is gone.",
+"ask": [
+"Does the thread need to own this value?",
+"Do several threads need it at once?"
+],
+"ways": [
+"Write `move ||` so the closure takes ownership.",
+"Share with `Arc::clone` when several need it.",
+"Use `thread::scope`, which waits for its threads."
+]
+},
+{
+"code": "E0308",
+"title": "The types don't match",
+"skill": "expr",
+"saw": "One type was expected at the marked place and another was found. The second label often shows *why* that type was expected.",
+"rule": "Every expression has one type, known before the program runs. Rust doesn't convert behind your back.",
+"ask": [
+"Which of the two types did you intend?",
+"Is there a stray semicolon after the last expression?",
+"Do all branches give the same type?"
+],
+"ways": [
+"Remove the semicolon if the value should be returned.",
+"Convert by name: `.to_string()`, `as f64`, `.into()`, `Some(x)`, `&x`.",
+"Correct the signature, if it is what's wrong."
+]
+},
+{
+"code": "E0277",
+"title": "The type can't do that yet",
+"skill": "trait",
+"saw": "The code needs a type to have some ability, a trait, and it doesn't. The headline names the trait.",
+"rule": "Generic code and operators work only for types that have said they support them. That is how Rust checks them once, up front.",
+"ask": [
+"Which trait is missing, and on which type?",
+"Is it my type, so I can implement it, or someone else's?"
+],
+"ways": [
+"Derive or implement the trait on your type.",
+"Convert to a type that has it.",
+"Add a bound: `T: Display`.",
+"For `?`, make the function return `Result` or `Option`."
+]
+},
+{
+"code": "E0599",
+"title": "No such method here",
+"skill": "method",
+"saw": "The method doesn't exist for this type, or it belongs to a trait that isn't in scope or whose conditions aren't met.",
+"rule": "Methods are looked up by type, and trait methods only when the trait is imported.",
+"ask": [
+"What is the type really? An `Option` around what you wanted, perhaps?",
+"Is a `use` missing?"
+],
+"ways": [
+"Unwrap the `Option` or `Result` first, with `?` or `match`.",
+"Import the trait: `use std::io::Write;`",
+"Check the spelling, or implement the method."
+]
+},
+{
+"code": "E0425",
+"title": "That name isn't known here",
+"skill": "diag",
+"saw": "The name hasn't been declared in any scope visible from this line.",
+"rule": "Names live inside the braces they were made in.",
+"ask": [
+"Is it a typo?",
+"Was it made inside a block that has closed?",
+"Does it need `self.` in front?"
+],
+"ways": [
+"Fix the spelling.",
+"Declare it in the outer scope.",
+"Import it, or write its path."
+]
+},
+{
+"code": "E0433",
+"title": "That path leads nowhere",
+"skill": "module",
+"saw": "A module, crate or type in the path isn't in scope.",
+"rule": "Nothing is imported automatically except a small prelude.",
+"ask": [
+"Is a `use` line missing?",
+"Is the crate listed in Cargo.toml?"
+],
+"ways": [
+"Add `use std::collections::HashMap;` or whatever it is.",
+"Declare the module with `mod name;`"
+]
+},
+{
+"code": "E0432",
+"title": "That import can't be found",
+"skill": "module",
+"saw": "A `use` line names something that doesn't exist at that path.",
+"rule": "Paths follow the module tree, starting at `crate`, `self`, `super` or a crate name.",
+"ask": [
+"Is the module declared with `mod` in its parent?",
+"Is the item `pub`?"
+],
+"ways": [
+"Declare the module in its parent file.",
+"Start your own paths with `crate::`."
+]
+},
+{
+"code": "E0384",
+"title": "It was declared as fixed",
+"skill": "bind",
+"saw": "A variable without `mut` was given a second value.",
+"rule": "Names are fixed unless you say otherwise, so a reader can trust them.",
+"ask": [
+"Does it really need to change, or would a new name be clearer?"
+],
+"ways": [
+"Declare it `let mut`.",
+"Shadow it with a new `let`."
+]
+},
+{
+"code": "E0381",
+"title": "Used before it had a value",
+"skill": "bind",
+"saw": "The variable may not have been given a value on every path that reaches this line.",
+"rule": "Rust never lets you read leftover memory.",
+"ask": [
+"Which path skips the assignment?"
+],
+"ways": [
+"Give it a value in every branch.",
+"Better: `let x = if … { … } else { … };`"
+]
+},
+{
+"code": "E0004",
+"title": "A case is missing",
+"skill": "match",
+"saw": "The `match` doesn't cover every possible value. The message names one that got away.",
+"rule": "A value nobody planned for should be found now, not by a user.",
+"ask": [
+"What *should* happen in the missing case?"
+],
+"ways": [
+"Add an arm for it.",
+"Use `_ =>` only if all remaining cases, future ones included, should behave alike."
+]
+},
+{
+"code": "E0023",
+"title": "Wrong number of parts",
+"skill": "pattern",
+"saw": "The pattern has a different number of fields from the variant.",
+"rule": "A pattern mirrors the shape of the value.",
+"ask": [
+"How many fields does the variant have?"
+],
+"ways": [
+"Match them all, or skip the rest with `..`."
+]
+},
+{
+"code": "E0027",
+"title": "A field was left out of the pattern",
+"skill": "pattern",
+"saw": "The pattern names some of a struct's fields, but not all of them.",
+"rule": "Leaving one out by accident could hide a mistake.",
+"ask": [
+"Do you need the others?"
+],
+"ways": [
+"Name them, or finish with `..`."
+]
+},
+{
+"code": "E0061",
+"title": "Wrong number of arguments",
+"skill": "func",
+"saw": "The call passes more or fewer values than the function takes.",
+"rule": "There are no optional arguments in Rust.",
+"ask": [
+"Which parameter did you forget, or add?"
+],
+"ways": [
+"Match the signature.",
+"For optional settings, look at a builder or a config struct."
+]
+},
+{
+"code": "E0063",
+"title": "A field has no value",
+"skill": "struct",
+"saw": "The struct was built without one of its fields.",
+"rule": "There are no half-built values in Rust.",
+"ask": [
+"What is a sensible value for it?"
+],
+"ways": [
+"Give it a value.",
+"Fill the rest with `..Default::default()`."
+]
+},
+{
+"code": "E0282",
+"title": "Rust needs a hint about the type",
+"skill": "adapt",
+"saw": "Several types would fit and nothing in the code decides between them. `collect()` and `parse()` are the usual causes.",
+"rule": "The type decides which code runs, so guessing isn't an option.",
+"ask": [
+"What do I want to end up with?"
+],
+"ways": [
+"Annotate the variable: `let v: Vec<_> = …`",
+"Or say it in the call: `.parse::<i32>()`."
+]
+},
+{
+"code": "E0283",
+"title": "More than one type would fit",
+"skill": "adapt",
+"saw": "Several implementations match, and nothing picks one.",
+"rule": "The type decides which code runs, so guessing isn't an option.",
+"ask": [
+"What result type do I want?"
+],
+"ways": [
+"Name the type, as in `.sum::<i32>()` or `.collect::<String>()`."
+]
+},
+{
+"code": "E0507",
+"title": "You can't take it out of there",
+"skill": "option",
+"saw": "You tried to move a value out of something you only borrowed, such as a field behind `&self` or an element of a Vec.",
+"rule": "The owner would be left with a hole in it.",
+"ask": [
+"Do I need to own it, or only to look?",
+"May the owner be left with something else in its place?"
+],
+"ways": [
+"Borrow it: `&self.name`, `.as_ref()`.",
+"Swap something in: `.take()`, `mem::replace`.",
+"Clone it.",
+"Take `self` by value, if this is the end of the owner."
+]
+},
+{
+"code": "E0369",
+"title": "This operator isn't defined for that type",
+"skill": "generic",
+"saw": "An operator like `==`, `+` or `<` was used on a type that doesn't support it.",
+"rule": "Operators are traits: `PartialEq`, `Add`, `PartialOrd`.",
+"ask": [
+"Which trait stands behind this operator?"
+],
+"ways": [
+"`#[derive(PartialEq)]` for `==`, and `PartialOrd` for `<`.",
+"In a generic function, add the bound: `T: PartialOrd`."
+]
+},
+{
+"code": "E0046",
+"title": "The trait isn't finished",
+"skill": "trait",
+"saw": "An `impl` lacks some of the trait's required items.",
+"rule": "Code that uses the trait relies on all of them.",
+"ask": [
+"Which one is missing?"
+],
+"ways": [
+"Write the missing items. The message lists them."
+]
+},
+{
+"code": "E0117",
+"title": "Neither the trait nor the type is yours",
+"skill": "trait",
+"saw": "You tried to implement someone else's trait for someone else's type.",
+"rule": "Two crates could do it differently, and a program using both would be ambiguous. This is called the *orphan rule*.",
+"ask": [
+"Which of the two could be mine?"
+],
+"ways": [
+"Wrap the type: `struct Mine(Theirs);` and implement the trait for that."
+]
+},
+{
+"code": "E0119",
+"title": "Two implementations collide",
+"skill": "trait",
+"saw": "Two `impl`s of one trait cover the same type.",
+"rule": "A call must lead to exactly one piece of code.",
+"ask": [
+"Does a blanket `impl<T>` already cover this one?"
+],
+"ways": [
+"Remove one, or use a wrapper type."
+]
+},
+{
+"code": "E0038",
+"title": "This trait can't be used with `dyn`",
+"skill": "dyn",
+"saw": "The trait has a method that can't go in a table of function pointers, because it is generic or mentions `Self` by value.",
+"rule": "With `dyn` the concrete type is forgotten, and those methods need to know it.",
+"ask": [
+"Do I need different types mixed at run time?"
+],
+"ways": [
+"Use a generic instead of `dyn`.",
+"Add `where Self: Sized` to the method in question."
+]
+},
+{
+"code": "E0072",
+"title": "This type would be infinitely large",
+"skill": "box",
+"saw": "A type contains itself directly.",
+"rule": "Its size would be its own size plus some more, and that never ends.",
+"ask": [
+"Where could a pointer break the circle?"
+],
+"ways": [
+"Put the inner one behind `Box`, `Vec` or `Rc`."
+]
+},
+{
+"code": "E0133",
+"title": "This needs `unsafe`",
+"skill": "unsafe",
+"saw": "Something with rules the compiler can't check was used outside an `unsafe` block.",
+"rule": "`unsafe` marks the places where a person, not the compiler, vouches for the rules.",
+"ask": [
+"Is there a safe function that does the same?",
+"Can I write down why this is sound?"
+],
+"ways": [
+"Look for the safe version first.",
+"Wrap it in `unsafe { }` with a `// SAFETY:` comment."
+]
+},
+{
+"code": "E0603",
+"title": "That is private",
+"skill": "module",
+"saw": "The item exists, but its module hasn't made it `pub`.",
+"rule": "Private by default means the author can change it without breaking you.",
+"ask": [
+"Is there a public function meant for this?"
+],
+"ways": [
+"Mark it `pub` or `pub(crate)`, if it is yours.",
+"Use the public interface."
+]
+},
+{
+"code": "E0616",
+"title": "That field is private",
+"skill": "module",
+"saw": "A struct's private field was used from outside its module.",
+"rule": "The type keeps its promises by controlling its own fields.",
+"ask": [
+"Is there a method for this?"
+],
+"ways": [
+"Use or add a method.",
+"Make the field `pub` only if any value at all is acceptable in it."
+]
+},
+{
+"code": "E0107",
+"title": "Wrong number of generic arguments",
+"skill": "generic",
+"saw": "A type was given too many or too few parameters in `< >`.",
+"rule": "`Vec` needs to know of what, and `Result` needs both an Ok type and an Err type.",
+"ask": [
+"What are the type's parameters?"
+],
+"ways": [
+"Fill them in: `Vec<i32>`, `Result<i32, String>`."
+]
+},
+{
+"code": "E0392",
+"title": "A parameter nobody uses",
+"skill": "generic",
+"saw": "A struct declares a type or lifetime parameter that none of its fields use.",
+"rule": "The compiler couldn't tell how the parameter ought to behave.",
+"ask": [
+"Is it needed at all?"
+],
+"ways": [
+"Remove it, or mark it with `PhantomData<T>`."
+]
+},
+{
+"code": "E0310",
+"title": "The type might contain short-lived references",
+"skill": "life",
+"saw": "A generic type is stored somewhere that needs it to live long enough, but it might hold a borrow.",
+"rule": "A `T` can be a reference in disguise.",
+"ask": [
+"How long must this value stay valid?"
+],
+"ways": [
+"Add the bound: `T: 'static`, or `T: 'a`."
+]
+},
+{
+"code": "E0521",
+"title": "A borrow escapes the function",
+"skill": "thread",
+"saw": "A borrowed parameter was handed to something that may outlive this call, such as a thread.",
+"rule": "The caller only lent it for the length of the call.",
+"ask": [
+"Does the receiver need to own it?"
+],
+"ways": [
+"Take the value by ownership, or share it with an `Arc`."
+]
+},
+{
+"code": "E0594",
+"title": "This can't be assigned to",
+"skill": "excl",
+"saw": "You assigned to a field or variable through something immutable.",
+"rule": "Change has to be declared at every step.",
+"ask": [
+"Which name in the chain lacks `mut`?"
+],
+"ways": [
+"Use `let mut`, `&mut self` or `&mut T`.",
+"Inside a shared reference, use `Cell` or `RefCell`."
+]
+},
+{
+"code": "E0614",
+"title": "There is nothing to follow",
+"skill": "shared",
+"saw": "`*` was used on a value that isn't a reference.",
+"rule": "`*` means: go to what this points at.",
+"ask": [
+"Is it already the value itself?"
+],
+"ways": [
+"Drop the `*`."
+]
+},
+{
+"code": "E0608",
+"title": "This type can't be indexed",
+"skill": "string",
+"saw": "Square brackets were used on a type that doesn't support them, such as a `String` with a number.",
+"rule": "Letters in UTF-8 take one to four bytes, so `s[0]` couldn't promise you a letter.",
+"ask": [
+"Do I want a byte, a character, or a piece of text?"
+],
+"ways": [
+"`.chars().nth(0)`, `.bytes()`, or a range: `&s[0..1]`.",
+"For a map, use `.get(&key)`."
+]
+},
+{
+"code": "E0728",
+"title": "`await` outside an async function",
+"skill": "future",
+"saw": "`.await` was used in an ordinary function.",
+"rule": "Pausing needs a state machine to store the paused work, and only `async` builds one.",
+"ask": [
+"Should this function be async too?"
+],
+"ways": [
+"Make it `async fn`.",
+"Or hand the future to an executor: `block_on(…)`."
+]
+},
+{
+"code": "E0525",
+"title": "The closure can only be called once",
+"skill": "fntrait",
+"saw": "Something wants to call the closure many times, but the closure gives away a captured value the first time.",
+"rule": "The second call would have nothing left to give.",
+"ask": [
+"What does the closure give away?"
+],
+"ways": [
+"Clone the value inside the closure.",
+"Borrow it rather than moving it out."
+]
+}
+]

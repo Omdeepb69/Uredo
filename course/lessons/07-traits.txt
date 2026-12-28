@@ -1,0 +1,780 @@
+=== tr-1 | What a type can do
+goal: Describe an ability, and give it to different types.
+--- say
+A **trait** names an ability: a set of methods that a type promises to have. It says *what can be done* and leaves *how* to each type.
+--- code
+trait Describe {
+    fn name(&self) -> String;
+
+    // a default: types get this for free, and may replace it
+    fn describe(&self) -> String {
+        format!("this is {}", self.name())
+    }
+}
+
+struct Morel;
+struct Yeast { cells: u64 }
+
+impl Describe for Morel {
+    fn name(&self) -> String { "a morel".into() }
+}
+impl Describe for Yeast {
+    fn name(&self) -> String { format!("{} cells of yeast", self.cells) }
+    fn describe(&self) -> String { "too small to see".into() }
+}
+
+fn main() {
+    println!("{}", Morel.describe());
+    println!("{}: {}", Yeast { cells: 9 }.name(), Yeast { cells: 9 }.describe());
+}
+--- say
+If you know interfaces from another language, you are nearly there. There is one important difference: the `impl` is separate from the type. You can teach new tricks to types that existed long before you did, even to `i32`.
+--- predict | trait
+trait Double {
+    fn double(&self) -> Self;
+}
+
+impl Double for i32 {
+    fn double(&self) -> i32 { self * 2 }
+}
+impl Double for String {
+    fn double(&self) -> String { format!("{self}{self}") }
+}
+
+fn main() {
+    println!("{} {}", 21.double(), String::from("ha").double());
+}
+?? What does this print?
+* 42 haha
+- 42 ha :: The `String` version repeats the text.
+- It's rejected, `i32` isn't your type :: The *trait* is yours, and that's enough.
+>>> why
+`Self` means "whatever type this is being implemented for", so each version returns its own type.
+--- verdict | trait
+use std::fmt;
+
+impl fmt::Display for Vec<i32> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "a list")
+    }
+}
+= E0117
+>>> why
+Neither the trait nor the type is yours. If this were allowed, two libraries could each do it differently, and no program could use both. The rule is: **either the trait or the type must be local**. The way around it is a newtype: `struct List(Vec<i32>);`
+--- predict | trait
+?? A trait needs a method `fn area(&self) -> f64`. You write `impl Shape for Circle {}` and leave it out. What happens?
+* It doesn't compile
+- Calling `area` panics :: It never gets that far.
+- `area` returns 0 :: Rust doesn't invent values.
+>>> why
+A trait is a promise, and the compiler checks that promises are kept in full. Only methods with a default body may be left out.
+--- task | trait | Things that have a price
+Implement `Priced` for `Book` and `Coffee`. A large coffee costs 100 more than its base. `with_tax` is the same for everything, so give it a **default** in the trait: the price plus a fifth, using whole-number division (`price / 5`).
+>>> code
+trait Priced {
+    fn price(&self) -> u32;
+    // add with_tax here
+}
+
+struct Book { cents: u32 }
+struct Coffee { base: u32, large: bool }
+
+fn main() {
+}
+>>> tests
+#[test] fn a_book() { assert_eq!(Book { cents: 1500 }.price(), 1500); }
+#[test] fn coffees() { assert_eq!(Coffee { base: 300, large: false }.price(), 300); assert_eq!(Coffee { base: 300, large: true }.price(), 400); }
+#[test] fn tax_comes_for_free() { assert_eq!(Book { cents: 1500 }.with_tax(), 1800); assert_eq!(Coffee { base: 300, large: false }.with_tax(), 360); }
+>>> hints
+- Inside the trait: `fn with_tax(&self) -> u32 { … }`. It may call `self.price()`.
+- Then two blocks: `impl Priced for Book { … }` and `impl Priced for Coffee { … }`.
+>>> solution
+trait Priced {
+    fn price(&self) -> u32;
+    fn with_tax(&self) -> u32 {
+        self.price() + self.price() / 5
+    }
+}
+
+struct Book { cents: u32 }
+struct Coffee { base: u32, large: bool }
+
+impl Priced for Book {
+    fn price(&self) -> u32 {
+        self.cents
+    }
+}
+
+impl Priced for Coffee {
+    fn price(&self) -> u32 {
+        if self.large { self.base + 100 } else { self.base }
+    }
+}
+
+fn main() {
+}
+
+=== tr-2 | Generics
+goal: Write a function once for every type that qualifies.
+--- say
+`largest` for numbers and `largest` for words would be the same code twice. A **generic** function has a type as a parameter, written in angle brackets.
+--- verdict | generic
+fn largest<T>(items: &[T]) -> &T {
+    let mut best = &items[0];
+    for x in items {
+        if x > best { best = x; }
+    }
+    best
+}
+= E0369
+>>> why
+`T` could be *anything*: a file, a socket, a mushroom. Not everything can be compared. In C++ you would find that out when someone calls it with the wrong type. Rust asks now: what do you need `T` to be able to do?
+--- say
+So say it. `T: PartialOrd` is a **bound**: any type, as long as it can be ordered. Bounds are where traits and generics meet.
+--- code
+fn largest<T: PartialOrd>(items: &[T]) -> &T {
+    let mut best = &items[0];
+    for x in items {
+        if x > best { best = x; }
+    }
+    best
+}
+
+fn main() {
+    println!("{}", largest(&[3, 9, 4]));
+    println!("{}", largest(&["fig", "yew", "ash"]));
+    println!("{}", largest(&[0.5, 0.25]));
+}
+--- say
+# What it costs
+Nothing at run time. The compiler writes out a separate copy for each type you use, as fast as if you had typed it yourself. The price is paid in compile time and program size. The name for this is *monomorphisation*, and it is the reason why Rust's high-level code can run at the speed of C.
+--- predict | generic
+?? Which bound does `fn show_twice<T: ?>(x: T) { println!("{x} {x}"); }` need?
+* `Display`
+- `Clone` :: Printing only borrows `x`, so no copy is needed.
+- None :: Not every type can be printed with `{}`.
+>>> why
+Ask for exactly what the body uses. Every extra bound shuts somebody out for no reason.
+--- say
+When there are several bounds, use `+`, and move long ones to a `where` line. For a simple parameter, `impl Trait` is a shorter way to say the same thing.
+--- code
+use std::fmt::{Debug, Display};
+
+fn report<K, V>(key: K, value: V) -> String
+where
+    K: Display,
+    V: Debug + PartialEq + Default,
+{
+    if value == V::default() { format!("{key} is unset") } else { format!("{key} is {value:?}") }
+}
+
+fn shout(x: impl Display) -> String {
+    format!("{x}!")
+}
+
+fn main() {
+    println!("{} / {}", report("depth", 0), report(7, "deep"));
+    println!("{}", shout(3.5));
+}
+--- fill | generic
+ask: A pair that works for any type that can be compared and copied.
+out: 3 9 ⏎ a b
+chips: T | impl<U> | Display
+struct Pair<T> { a: T, b: T }
+
+⟦impl<T: PartialOrd + Copy>⟧ Pair<⟦T⟧> {
+    fn sorted(&self) -> ⟦(T, T)⟧ {
+        if self.a <= self.b { (self.a, self.b) } else { (self.b, self.a) }
+    }
+}
+
+fn main() {
+    let (x, y) = Pair { a: 9, b: 3 }.sorted();
+    println!("{x} {y}");
+    let (x, y) = Pair { a: 'a', b: 'b' }.sorted();
+    println!("{x} {y}");
+}
+>>> why
+`impl<T: …>` introduces the parameter, and `Pair<T>` uses it. Read it aloud: "for every T that can be compared and copied, a Pair of T can do this."
+--- task | generic | How many are the same
+Write `count_same`, which returns how many items are equal to `target`. It should work for any type that can be compared with `==`. Ask for no more than that: the tests use a type that can do nothing else.
+>>> code
+fn count_same(items: &[i32], target: &i32) -> usize {
+    0
+}
+
+fn main() {
+    println!("{}", count_same(&[1, 2, 1], &1));
+}
+>>> tests
+#[derive(PartialEq)] struct Odd(u8);
+#[test] fn numbers() { assert_eq!(count_same(&[1, 2, 1], &1), 2); }
+#[test] fn words() { assert_eq!(count_same(&["a", "b"], &"c"), 0); }
+#[test] fn a_type_that_can_only_be_compared() { assert_eq!(count_same(&[Odd(1), Odd(1), Odd(2)], &Odd(1)), 2); }
+>>> hints
+- The trait behind `==` is `PartialEq`.
+- Compare references with references: with `for x in items`, both `x` and `target` are `&T`.
+>>> solution
+fn count_same<T: PartialEq>(items: &[T], target: &T) -> usize {
+    let mut n = 0;
+    for x in items {
+        if x == target {
+            n += 1;
+        }
+    }
+    n
+}
+
+fn main() {
+    println!("{}", count_same(&[1, 2, 1], &1));
+}
+
+=== tr-3 | Deciding later
+goal: Mix different types in one list, and know what that costs.
+--- say
+Generics fix the type when compiling, so a `Vec<T>` holds a single type. What if you want circles *and* squares in one list? Then the decision has to wait until the program runs. That is what `dyn Trait` is for.
+--- code
+trait Shape {
+    fn area(&self) -> f64;
+}
+struct Circle(f64);
+struct Square(f64);
+impl Shape for Circle { fn area(&self) -> f64 { 3.14 * self.0 * self.0 } }
+impl Shape for Square { fn area(&self) -> f64 { self.0 * self.0 } }
+
+fn main() {
+    let shapes: Vec<Box<dyn Shape>> = vec![Box::new(Circle(1.0)), Box::new(Square(2.0))];
+    let mut total = 0.0;
+    for s in &shapes {
+        total += s.area();
+    }
+    println!("{total}");
+}
+--- say
+A `dyn Shape` could be of any size, so it has to sit behind a pointer, such as `&dyn Shape` or `Box<dyn Shape>`. That pointer is *two* addresses wide: one for the value, and one for a table of its methods, called the *vtable*.
+--- scene | dispatch
+Call the same method both ways, and count the steps.
+--- predict | dyn
+?? You are writing a drawing program, and plugins may bring new shapes at run time. How do you store the shapes?
+* `Vec<Box<dyn Shape>>`
+- `Vec<T>` where `T: Shape` :: Then all of them must be the *same* shape.
+- An `enum Shape { … }` :: Good when you know all the kinds in advance. Here you don't.
+>>> why
+An open set of kinds calls for `dyn`. A closed set, which you know completely, calls for an `enum`, which is faster and gives you exhaustive matching.
+--- predict | dyn
+?? How much slower is a `dyn` call?
+* Usually too little to notice
+- About ten times :: One extra memory read isn't that dear.
+- Exactly as fast :: There's a small price, mostly because the compiler can't inline it.
+>>> why
+It matters inside a loop that runs a hundred million times and does very little each time. Elsewhere, choose what makes the design clear.
+--- verdict | dyn
+trait Shape { fn area(&self) -> f64; }
+
+fn total(shapes: Vec<dyn Shape>) -> f64 {
+    0.0
+}
+= E0277
+>>> why
+*The size cannot be known at compilation time.* A `Vec` puts its items side by side, and for that they must all be equally large. Pointers are all equally large, so put them in a `Box`.
+--- task | dyn | A row of filters
+`run` should send the text through each filter in turn. Finish `Upper` and `Censor`, then `run`. `Censor` replaces its word with `***`.
+>>> code
+trait Filter {
+    fn apply(&self, text: &str) -> String;
+}
+
+struct Upper;
+struct Censor { word: String }
+
+fn run(filters: &[Box<dyn Filter>], text: &str) -> String {
+    text.to_string()
+}
+
+fn main() {
+    let f: Vec<Box<dyn Filter>> = vec![];
+    println!("{}", run(&f, "hello"));
+}
+>>> tests
+fn censor(w: &str) -> Box<dyn Filter> { Box::new(Censor { word: w.into() }) }
+#[test] fn no_filters() { assert_eq!(run(&[], "abc"), "abc"); }
+#[test] fn one_filter() { assert_eq!(run(&[Box::new(Upper)], "abc"), "ABC"); }
+#[test] fn in_order() { assert_eq!(run(&[censor("bad"), Box::new(Upper)], "a bad cat"), "A *** CAT"); }
+#[test] fn the_order_matters() { assert_eq!(run(&[Box::new(Upper), censor("bad")], "a bad cat"), "A BAD CAT"); }
+>>> hints
+- `text.replace(&self.word, "***")`
+- In `run`: keep a `let mut out = text.to_string();` and replace it with each filter's result.
+>>> solution
+trait Filter {
+    fn apply(&self, text: &str) -> String;
+}
+
+struct Upper;
+struct Censor { word: String }
+
+impl Filter for Upper {
+    fn apply(&self, text: &str) -> String {
+        text.to_uppercase()
+    }
+}
+
+impl Filter for Censor {
+    fn apply(&self, text: &str) -> String {
+        text.replace(&self.word, "***")
+    }
+}
+
+fn run(filters: &[Box<dyn Filter>], text: &str) -> String {
+    let mut out = text.to_string();
+    for f in filters {
+        out = f.apply(&out);
+    }
+    out
+}
+
+fn main() {
+    let f: Vec<Box<dyn Filter>> = vec![];
+    println!("{}", run(&f, "hello"));
+}
+>>> why
+`run` knows nothing about its filters except that they are filters. Someone can add a new kind next year without touching it.
+
+=== tr-4 | The traits everyone knows
+goal: Make your types fit in with the rest of Rust.
+--- say
+A small group of standard traits is the common language of all Rust code. Implement them, and your type works with printing, sorting, maps, `?` and every library.
+
+- `Debug`, `Display`: print for you, print for people
+- `Clone`, `Copy`: duplicate on request, duplicate quietly
+- `PartialEq`, `Eq`: comparing with `==`
+- `PartialOrd`, `Ord`: `<`, sorting
+- `Hash`: being a key in a `HashMap`
+- `Default`: a sensible starting value
+- `From`, `Into`: turning one type into another
+--- code
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct Version { major: u32, minor: u32 }
+
+impl From<(u32, u32)> for Version {
+    fn from((major, minor): (u32, u32)) -> Self { Version { major, minor } }
+}
+
+fn main() {
+    let mut all: Vec<Version> = vec![(1, 9).into(), Version::from((1, 2)), (0, 30).into()];
+    all.sort();
+    println!("{all:?}");
+}
+--- say
+Derived ordering compares the first field, and moves on to the next only on a tie. So the order of your fields has a meaning. And `into()` is not extra work: write `From`, and `Into` comes with it.
+--- predict | std
+#[derive(PartialEq, PartialOrd)]
+struct Task { priority: u8, name: &'static str }
+
+fn main() {
+    let a = Task { priority: 2, name: "a" };
+    let b = Task { priority: 1, name: "z" };
+    println!("{}", a > b);
+}
+?? What does this print?
+* true
+- false :: `name` would only matter if the priorities were equal.
+>>> why
+2 is greater than 1, and that settles it.
+--- verdict | std
+#[derive(PartialEq, Eq, Hash)]
+struct Reading { station: u32, celsius: f64 }
+= E0277
+>>> why
+There is a float value called NaN, "not a number", which isn't equal to itself. `Eq` promises that everything equals itself, so floats have only `PartialEq`. A map whose key isn't equal to itself could never find it again.
+--- fill | std
+ask: Make a color that prints like `#ff8000`.
+out: #ff8000
+chips: Debug | println! | String
+use std::fmt;
+
+struct Color(u8, u8, u8);
+
+impl fmt::⟦Display⟧ for Color {
+    fn fmt(&self, f: &mut fmt::Formatter) -> ⟦fmt::Result⟧ {
+        ⟦write!⟧(f, "#{:02x}{:02x}{:02x}", self.0, self.1, self.2)
+    }
+}
+
+fn main() {
+    println!("{}", Color(255, 128, 0));
+}
+>>> why
+`write!` is `println!` with a chosen destination. Having `Display`, the type gets `.to_string()` as well.
+--- task | std | Money
+Make `Money` complete:
+
+- it prints as `12.05`, always with two digits after the dot
+- two amounts can be added with `+`
+- amounts can be sorted, and the default is zero
+- `Money::from(5u32)` means five whole units
+>>> code
+struct Money {
+    cents: u64,
+}
+
+fn main() {
+}
+>>> tests
+fn m(cents: u64) -> Money { Money { cents } }
+#[test] fn prints() { assert_eq!(m(1205).to_string(), "12.05"); assert_eq!(m(7).to_string(), "0.07"); }
+#[test] fn adds() { assert_eq!((m(150) + m(275)).to_string(), "4.25"); }
+#[test] fn sorts() { let mut v = vec![m(3), m(1), m(2)]; v.sort(); assert_eq!(v.iter().map(|x| x.cents).collect::<Vec<_>>(), [1, 2, 3]); }
+#[test] fn defaults() { assert_eq!(Money::default().cents, 0); }
+#[test] fn whole_units() { assert_eq!(Money::from(5u32).cents, 500); }
+>>> hints
+- Derive what you can: `#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]`
+- `{:02}` pads a number to two digits with zeros.
+- The trait behind `+` is `std::ops::Add`. It needs `type Output = Money;` and `fn add(self, other: Money) -> Money`.
+>>> solution
+use std::fmt;
+use std::ops::Add;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Money {
+    cents: u64,
+}
+
+impl fmt::Display for Money {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{}.{:02}", self.cents / 100, self.cents % 100)
+    }
+}
+
+impl Add for Money {
+    type Output = Money;
+    fn add(self, other: Money) -> Money {
+        Money { cents: self.cents + other.cents }
+    }
+}
+
+impl From<u32> for Money {
+    fn from(units: u32) -> Self {
+        Money { cents: units as u64 * 100 }
+    }
+}
+
+fn main() {
+}
+>>> why
+Money in whole cents, never in floats. 0.1 + 0.2 isn't 0.3 in binary, and accountants notice.
+
+=== tr-5 | Lifetimes
+goal: Read `'a` as a sentence about where a reference came from.
+--- say
+You already use lifetimes. Every reference has one: the stretch of the program in which it is valid. Nearly always the compiler works it out alone. Sometimes a signature leaves a real question open.
+--- verdict | life
+fn longer(a: &str, b: &str) -> &str {
+    if a.len() >= b.len() { a } else { b }
+}
+= E0106
+>>> why
+Which of the two inputs does the result borrow from? The caller needs to know, because it decides how long *both* have to stay alive. The compiler won't read the body to find out: a signature must stand on its own.
+--- say
+So we answer in the signature.
+--- code
+fn longer<'a>(a: &'a str, b: &'a str) -> &'a str {
+    if a.len() >= b.len() { a } else { b }
+}
+
+fn main() {
+    let x = String::from("spore");
+    let y = String::from("hypha tip");
+    println!("{}", longer(&x, &y));
+}
+--- say
+Read `'a` aloud as "**from here**". The result comes from `a` or from `b`, so it can be used only while both are alive.
+
+An annotation **changes nothing** about how long things live. It only describes it, so the compiler can check both sides. You can't fix a dangling reference with one, any more than you can extend a holiday by writing a later date in your diary.
+--- verdict | life
+fn longer<'a>(a: &'a str, b: &'a str) -> &'a str {
+    if a.len() >= b.len() { a } else { b }
+}
+
+fn main() {
+    let x = String::from("spore");
+    let best;
+    {
+        let y = String::from("hypha tip");
+        best = longer(&x, &y);
+    }
+    println!("{best}");
+}
+= E0597
+>>> why
+The signature says the result may come from `y`, and `y` is gone when `best` gets printed. The compiler didn't need to look into `longer` to see that. It read the signature.
+--- say
+# When you may leave them out
+Three rules cover the common cases, so you rarely write lifetimes at all:
+
+- Each input reference has a lifetime of its own.
+- If there is exactly **one** input reference, the output comes from that one.
+- In a method, the output comes from `&self`.
+--- predict | life
+?? Which one needs lifetimes written out?
+* `fn pick(a: &str, b: &str) -> &str`
+- `fn trim(s: &str) -> &str` :: One input, so there is only one possible source.
+- `fn count(a: &str, b: &str) -> usize` :: No reference comes out.
+>>> why
+Only when a reference comes out and its source isn't obvious.
+--- predict | life
+?? `fn first<'a>(text: &'a str, sep: &str) -> &'a str`. What does this tell the caller?
+* The result borrows from `text`, and `sep` can be dropped straight away
+- The result borrows from both :: `sep` has no `'a`, so it isn't tied to the result.
+- `text` must live forever :: That would be `'static`.
+>>> why
+Being precise is generous. If you put `'a` on `sep` too, it would compile, but callers would have to keep `sep` alive for no reason.
+--- task | life | After the marker
+Return the part of `text` after the first `marker`, or `None` if it isn't there. Don't copy. The last test drops the marker early, so your signature must be precise.
+>>> code
+fn after(text: &str, marker: &str) -> Option<&str> {
+    None
+}
+
+fn main() {
+    println!("{:?}", after("name: Ada", ": "));
+}
+>>> tests
+#[test] fn finds_it() { assert_eq!(after("name: Ada", ": "), Some("Ada")); }
+#[test] fn first_one_counts() { assert_eq!(after("a-b-c", "-"), Some("b-c")); }
+#[test] fn missing() { assert_eq!(after("abc", "x"), None); }
+#[test] fn the_marker_may_go_away() { let text = String::from("k=v"); let r; { let m = String::from("="); r = after(&text, &m); } assert_eq!(r, Some("v")); }
+>>> hints
+- `split_once` gives `Option<(before, after)>`.
+- Only `text` and the result get `'a`.
+>>> solution
+fn after<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
+    let (_, rest) = text.split_once(marker)?;
+    Some(rest)
+}
+
+fn main() {
+    println!("{:?}", after("name: Ada", ": "));
+}
+
+=== tr-6 | Structs that borrow
+goal: Know when to keep a reference in a struct, and when to own instead.
+--- say
+A struct may hold a reference. Then the struct itself must not outlive what it points at, and its type says so with a lifetime.
+--- code
+struct Words<'a> {
+    rest: &'a str,       // a view into someone else's text
+}
+
+impl<'a> Words<'a> {
+    fn next(&mut self) -> Option<&'a str> {
+        let text = self.rest.trim_start();
+        if text.is_empty() { return None; }
+        let end = text.find(' ').unwrap_or(text.len());
+        let (word, rest) = text.split_at(end);
+        self.rest = rest;
+        Some(word)
+    }
+}
+
+fn main() {
+    let text = String::from("  slow green  light ");
+    let mut w = Words { rest: &text };
+    while let Some(word) = w.next() {
+        println!("[{word}]");
+    }
+}
+--- say
+Note that `next` returns `Option<&'a str>`, not just `Option<&str>`. The word comes from the *text*, not from the `Words`, so it can still be used after `w` is gone. Parsers are built like this: a small moving struct over a big text, without copying anything.
+--- verdict | lifestruct
+struct Config { name: &str }
+= E0106
+>>> why
+A struct that borrows must say so. `struct Config<'a> { name: &'a str }` would compile.
+--- say
+But stop before you add it. A lifetime in a struct spreads to every struct and function that uses it. Ask: **is this a short-lived view or a thing in its own right?**
+
+- A parser, an iterator, a temporary view: borrow.
+- Settings, users, messages, anything you store: **own**. Use `String` and `Vec`.
+
+When you fight with lifetimes in a struct, the answer is usually to own the data.
+--- predict | lifestruct
+?? A chat program keeps the last 1000 messages in a list. How should `Message` store its text?
+* `text: String`
+- `text: &'a str` :: Borrowed from where? Somebody has to own those letters for as long as the list exists.
+- `text: &'static str` :: That's only for text that lives as long as the program does.
+>>> why
+Stored things own their data. It's simple, and one small allocation per message costs nothing you would notice.
+--- say
+# 'static
+`'static` means "may live until the program ends". Text literals are like that. You'll also meet it as a bound, `T: 'static`, and there it means something milder: *this type holds no short-lived borrows*. An owned `String` qualifies.
+--- task | lifestruct | A cursor
+Complete `Cursor`, a small tool for reading text bit by bit. The pieces it returns must stay usable after the cursor is gone.
+
+- `take_while(f)` returns the longest beginning for which `f` is true for every character, and moves past it
+- `rest()` returns what hasn't been read yet
+>>> code
+struct Cursor<'a> {
+    text: &'a str,
+}
+
+impl<'a> Cursor<'a> {
+    fn new(text: &'a str) -> Self {
+        Cursor { text }
+    }
+    fn take_while(&mut self, f: fn(char) -> bool) -> &str {
+        ""
+    }
+    fn rest(&self) -> &str {
+        self.text
+    }
+}
+
+fn main() {
+    let mut c = Cursor::new("120px");
+    println!("{}", c.take_while(|c| c.is_ascii_digit()));
+    println!("{}", c.rest());
+}
+>>> tests
+#[test] fn splits_a_number() { let mut c = Cursor::new("120px"); assert_eq!(c.take_while(|c| c.is_ascii_digit()), "120"); assert_eq!(c.rest(), "px"); }
+#[test] fn takes_everything() { let mut c = Cursor::new("abc"); assert_eq!(c.take_while(|c| c.is_alphabetic()), "abc"); assert_eq!(c.rest(), ""); }
+#[test] fn takes_nothing() { let mut c = Cursor::new("abc"); assert_eq!(c.take_while(|c| c == 'x'), ""); assert_eq!(c.rest(), "abc"); }
+#[test] fn wide_letters() { let mut c = Cursor::new("ééa"); assert_eq!(c.take_while(|c| c == 'é'), "éé"); }
+#[test] fn pieces_outlive_the_cursor() { let t = String::from("ab1"); let (a, b) = { let mut c = Cursor::new(&t); let a = c.take_while(|c| c.is_alphabetic()); (a, c.rest()) }; assert_eq!((a, b), ("ab", "1")); }
+>>> hints
+- `self.text.find(|c| !f(c))` gives the byte position of the first character that doesn't fit.
+- `split_at(end)` cuts a `&str` in two.
+- The last test needs `&'a str` as the return type. With plain `&str`, the result borrows from `self`.
+>>> solution
+struct Cursor<'a> {
+    text: &'a str,
+}
+
+impl<'a> Cursor<'a> {
+    fn new(text: &'a str) -> Self {
+        Cursor { text }
+    }
+    fn take_while(&mut self, f: fn(char) -> bool) -> &'a str {
+        let end = self.text.find(|c| !f(c)).unwrap_or(self.text.len());
+        let (taken, rest) = self.text.split_at(end);
+        self.text = rest;
+        taken
+    }
+    fn rest(&self) -> &'a str {
+        self.text
+    }
+}
+
+fn main() {
+    let mut c = Cursor::new("120px");
+    println!("{}", c.take_while(|c| c.is_ascii_digit()));
+    println!("{}", c.rest());
+}
+>>> why
+You will use exactly this struct when you build a language later on.
+
+=== tr-7 | Types that belong to a trait
+goal: Choose between a generic parameter and an associated type.
+--- say
+Some traits need to mention a second type. `Iterator` is the best known: every iterator produces *something*, and each iterator produces exactly one kind of thing. So the kind is part of the implementation.
+--- code
+trait Store {
+    type Key;                                  // each store decides once
+    type Value;
+    fn get(&self, key: &Self::Key) -> Option<&Self::Value>;
+}
+
+struct Shelf { items: Vec<String> }
+
+impl Store for Shelf {
+    type Key = usize;
+    type Value = String;
+    fn get(&self, key: &usize) -> Option<&String> { self.items.get(*key) }
+}
+
+fn main() {
+    let s = Shelf { items: vec!["jar".into(), "tin".into()] };
+    println!("{:?} {:?}", s.get(&1), s.get(&5));
+}
+--- say
+Compare that with `From<T>`, which has a parameter. A `String` can be made from a `&str`, from a `char`, and from much else, so it has *many* `From` implementations.
+
+- Can one type implement it **many ways**? Use a parameter: `From<T>`.
+- Is there only **one sensible answer** for each type? Use an associated type: `Iterator::Item`.
+--- predict | assoc
+?? You design a trait `Parser` with a method that turns text into some result. A `NumberParser` always yields numbers, and a `DateParser` always yields dates. How do you describe the result?
+* `trait Parser { type Output; … }`
+- `trait Parser<Output> { … }` :: Then one parser could have several outputs, and callers would have to say which one they mean every time.
+- `fn parse(&self, s: &str) -> String` :: Then everyone would have to parse the string again.
+>>> why
+One parser, one output. The associated type lets the compiler conclude the output from the parser alone.
+--- verdict | assoc
+struct Countdown(u32);
+
+impl Iterator for Countdown {
+    fn next(&mut self) -> Option<u32> {
+        if self.0 == 0 { return None; }
+        self.0 -= 1;
+        Some(self.0)
+    }
+}
+= E0046
+>>> why
+The missing piece is `type Item = u32;`. An associated type is as much a part of the promise as a method is.
+--- say
+In bounds, you can pin it down: `impl Iterator<Item = u32>` means any iterator that yields `u32`.
+--- task | assoc | One trait, two units
+Implement `Sensor` for both. A `Thermometer` reads an `f64` and a `Door` reads a `bool`. Then finish `changes`, which works for *any* sensor: it takes two of them and says whether their readings differ.
+>>> code
+trait Sensor {
+    type Reading;
+    fn read(&self) -> Self::Reading;
+}
+
+struct Thermometer { tenths: i32 }
+struct Door { open: bool }
+
+fn changes<S: Sensor>(before: &S, after: &S) -> bool {
+    false
+}
+
+fn main() {
+}
+>>> tests
+#[test] fn reads_degrees() { assert_eq!(Thermometer { tenths: 215 }.read(), 21.5); }
+#[test] fn reads_a_door() { assert_eq!(Door { open: true }.read(), true); }
+#[test] fn sees_changes() { assert!(changes(&Door { open: true }, &Door { open: false })); assert!(!changes(&Thermometer { tenths: 1 }, &Thermometer { tenths: 1 })); }
+>>> hints
+- `type Reading = f64;` goes inside the `impl` block.
+- `changes` compares two readings, so it needs a bound on the reading: `where S::Reading: PartialEq`.
+>>> solution
+trait Sensor {
+    type Reading;
+    fn read(&self) -> Self::Reading;
+}
+
+struct Thermometer { tenths: i32 }
+struct Door { open: bool }
+
+impl Sensor for Thermometer {
+    type Reading = f64;
+    fn read(&self) -> f64 {
+        self.tenths as f64 / 10.0
+    }
+}
+
+impl Sensor for Door {
+    type Reading = bool;
+    fn read(&self) -> bool {
+        self.open
+    }
+}
+
+fn changes<S: Sensor>(before: &S, after: &S) -> bool
+where
+    S::Reading: PartialEq,
+{
+    before.read() != after.read()
+}
+
+fn main() {
+}

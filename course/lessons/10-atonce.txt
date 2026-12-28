@@ -1,0 +1,768 @@
+=== pa-1 | Threads
+goal: Do several things at the same time, and get the results back.
+--- say
+Your phone has several processor cores. A **thread** is a separate line of execution, so that more than one core can work on your program. `spawn` starts one, and `join` waits for it and fetches its result.
+--- code
+use std::thread;
+
+fn main() {
+    let handle = thread::spawn(|| {
+        let mut sum = 0u64;
+        for n in 1..=1_000_000 { sum += n; }
+        sum
+    });
+    println!("meanwhile, over here");
+    println!("{}", handle.join().unwrap());
+}
+--- verdict | thread
+use std::thread;
+
+fn main() {
+    let list = vec![1, 2, 3];
+    let h = thread::spawn(|| println!("{}", list.len()));
+    h.join().unwrap();
+}
+= E0373
+>>> why
+A new thread could go on after `main` has dropped `list`. The compiler can't see that you `join` in time. Write `move ||` to hand the list over to the thread.
+--- say
+# Borrowing across threads
+If threads should only *borrow*, use a **scope**. It promises that all its threads finish before it does, and so borrowing becomes provably safe.
+--- code
+use std::thread;
+
+fn main() {
+    let data: Vec<u64> = (1..=8).collect();
+    let (left, right) = data.split_at(4);
+    let total = thread::scope(|s| {
+        let a = s.spawn(|| left.iter().sum::<u64>());
+        let b = s.spawn(|| right.iter().sum::<u64>());
+        a.join().unwrap() + b.join().unwrap()
+    });
+    println!("{total}, and data is still here: {}", data.len());
+}
+--- predict | thread | concept
+use std::thread;
+
+fn main() {
+    let h = thread::spawn(|| print!("A "));
+    print!("B ");
+    h.join().unwrap();
+    println!("C");
+}
+?? What can this print?
+* `A B C` or `B A C`
+- Always `B A C` :: Likely, but nobody promises it. The new thread might be faster.
+- Any order at all :: `C` comes after `join`, and so after `A`.
+>>> why
+Two threads run in whatever order the system likes. Only `join` and its relatives create an order that you can rely on.
+--- predict | thread
+?? A thread panics. What happens to the rest of the program?
+* It carries on, and `join` returns an `Err`
+- Everything ends at once :: Only a panic in the main thread ends the program.
+- The thread starts again :: You'd have to program that yourself.
+>>> why
+That's why `join()` returns a `Result`, and why everyone writes `.unwrap()` there: *if it panicked, I want to panic too.*
+--- task | thread | Divide the work
+`count_primes` is slow. Write `parallel`, which counts the primes below `max` with `n` threads. Each thread takes every `n`-th number, so that the work is evenly shared.
+>>> code
+fn is_prime(n: u32) -> bool {
+    n >= 2 && (2..).take_while(|d| d * d <= n).all(|d| n % d != 0)
+}
+
+fn count_primes(numbers: impl Iterator<Item = u32>) -> usize {
+    numbers.filter(|n| is_prime(*n)).count()
+}
+
+fn parallel(max: u32, n: usize) -> usize {
+    count_primes(0..max)
+}
+
+fn main() {
+    println!("{}", parallel(100_000, 4));
+}
+>>> tests
+#[test] fn the_right_number() { assert_eq!(parallel(100, 4), 25); assert_eq!(parallel(20_000, 3), 2262); }
+#[test] fn one_thread_works_too() { assert_eq!(parallel(1000, 1), 168); }
+#[test] fn more_threads_than_numbers() { assert_eq!(parallel(3, 8), 1); }
+#[test] fn it_really_uses_threads() { assert!(include_str!(file!()).split("mod ").next().unwrap().contains("spawn"), "no thread is ever spawned"); }
+>>> hints
+- `(start..max).step_by(n)` for `start` from 0 to `n`.
+- Start *all* the threads first and collect their handles in a `Vec`. Join afterwards. If you join inside the same loop, they run one after another.
+>>> solution
+use std::thread;
+
+fn is_prime(n: u32) -> bool {
+    n >= 2 && (2..).take_while(|d| d * d <= n).all(|d| n % d != 0)
+}
+
+fn count_primes(numbers: impl Iterator<Item = u32>) -> usize {
+    numbers.filter(|n| is_prime(*n)).count()
+}
+
+fn parallel(max: u32, n: usize) -> usize {
+    let mut handles = Vec::new();
+    for start in 0..n {
+        handles.push(thread::spawn(move || {
+            count_primes((start as u32..max).step_by(n))
+        }));
+    }
+    let mut total = 0;
+    for h in handles {
+        total += h.join().unwrap();
+    }
+    total
+}
+
+fn main() {
+    println!("{}", parallel(100_000, 4));
+}
+>>> why
+If you use `.map(spawn).map(join)` without a `collect` in between, laziness turns it into one thread at a time. It's a well-known trap.
+
+=== pa-2 | Races, and why you won't have any
+goal: See what a data race is, and how two traits rule it out.
+--- say
+Two threads add 1 to the same number. What could go wrong? Adding isn't a single step: read, add, write back.
+--- scene | race
+Press the steps in any order you like. Can you make an addition vanish?
+--- say
+In most languages this bug compiles, passes all tests, and shows up once a month on somebody else's machine. In Rust it can't be written, and you know the reason already: two threads that write need two `&mut` to one value, and those can't exist.
+--- verdict | send
+use std::thread;
+
+fn main() {
+    let mut n = 0;
+    thread::scope(|s| {
+        s.spawn(|| n += 1);
+        s.spawn(|| n += 1);
+    });
+    println!("{n}");
+}
+= E0499
+>>> why
+It's the ordinary error about two exclusive borrows, with not a word about threads. The rule you learned for a single thread is what makes many threads safe. That is Rust's nicest surprise, and people call it *fearless concurrency*.
+--- say
+# Send and Sync
+What about types that count or change things internally, like `Rc`? Two traits, which the compiler works out by itself, answer that:
+
+- `Send`: may be **moved** to another thread
+- `Sync`: may be **used by several** threads at the same time, through `&`
+--- verdict | send
+use std::rc::Rc;
+use std::thread;
+
+fn main() {
+    let a = Rc::new(5);
+    let b = a.clone();
+    thread::spawn(move || println!("{b}")).join().unwrap();
+    println!("{a}");
+}
+= E0277
+>>> why
+An `Rc` counts with ordinary additions, and those would race. So `Rc` isn't `Send`. Its sibling **`Arc`** counts atomically, in one step that can't be split. It's a little slower and can go anywhere.
+--- predict | send
+?? Why isn't `Rc` simply always atomic, so that there would be no need for `Arc`?
+* Atomic counting costs more, and most programs that use `Rc` have no need for it
+- For historical reasons :: It's a deliberate choice, made for speed.
+- `Rc` is safe across threads if you are careful :: Rust doesn't rely on people being careful.
+>>> why
+In C++ `shared_ptr` always counts atomically, because nobody would notice if you picked the wrong one. In Rust the compiler notices, so you may take the fast one without fear.
+--- predict | send
+?? `RefCell<i32>` can be moved to another thread, but not shared between threads. Which traits does it have?
+* `Send`, but not `Sync`
+- `Sync`, but not `Send` :: Moving it is fine, since afterwards only one thread has it.
+- Neither :: Moving is harmless.
+>>> why
+Its bookkeeping isn't atomic, so two threads using it at the same time would confuse it. For sharing there is `Mutex`, which comes next.
+--- task | send | Make it cross
+This doesn't compile, because one type here can't travel. Change what's needed, and nothing more.
+>>> code
+use std::rc::Rc;
+use std::thread;
+
+fn lengths(words: Vec<String>) -> Vec<usize> {
+    let words = Rc::new(words);
+    let mut handles = Vec::new();
+    for i in 0..words.len() {
+        let words = Rc::clone(&words);
+        handles.push(thread::spawn(move || words[i].len()));
+    }
+    handles.into_iter().map(|h| h.join().unwrap()).collect()
+}
+
+fn main() {
+    println!("{:?}", lengths(vec!["cap".into(), "gills".into()]));
+}
+>>> tests
+#[test] fn still_right() { assert_eq!(lengths(vec!["cap".into(), "gills".into()]), [3, 5]); }
+#[test] fn none() { assert_eq!(lengths(vec![]), []); }
+>>> hints
+- The compiler says which type "cannot be sent between threads safely".
+- `std::sync::Arc` has the same methods.
+>>> solution
+use std::sync::Arc;
+use std::thread;
+
+fn lengths(words: Vec<String>) -> Vec<usize> {
+    let words = Arc::new(words);
+    let mut handles = Vec::new();
+    for i in 0..words.len() {
+        let words = Arc::clone(&words);
+        handles.push(thread::spawn(move || words[i].len()));
+    }
+    handles.into_iter().map(|h| h.join().unwrap()).collect()
+}
+
+fn main() {
+    println!("{:?}", lengths(vec!["cap".into(), "gills".into()]));
+}
+
+=== pa-3 | Taking turns
+goal: Share changing data between threads with Mutex, and avoid the classic traps.
+--- say
+A `Mutex<T>` lets one thread at a time at the value inside. `lock()` waits until it's your turn and returns a *guard*. The guard behaves like a `&mut T`, and when it is dropped, the next one may go.
+--- code
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+fn main() {
+    let total = Arc::new(Mutex::new(0));
+    let mut handles = vec![];
+    for n in 1..=4 {
+        let total = Arc::clone(&total);
+        handles.push(thread::spawn(move || {
+            let mut t = total.lock().unwrap();
+            *t += n;
+        }));                                   // the guard goes, and so does the lock
+    }
+    for h in handles { h.join().unwrap(); }
+    println!("{}", *total.lock().unwrap());
+}
+--- say
+In other languages the lock stands *beside* the data, and a comment asks you to please use it. Here the data is **inside** the lock. There is no way to reach it without locking, and no way to forget to unlock.
+--- predict | mutex
+?? Why the pair `Arc<Mutex<T>>`? What does each part do?
+* `Arc` lets several threads own it, and `Mutex` lets them change it in turn
+- `Arc` locks, and `Mutex` counts :: The other way round.
+- `Mutex` alone would do, `Arc` is a habit :: With `thread::scope` that's actually true! With `spawn`, every thread needs an owner of its own.
+>>> why
+It is `Rc<RefCell<T>>`, made fit for threads. The parts correspond one to one.
+--- say
+# Deadlock
+Rust prevents data races, but not every accident with locks. If two threads each hold what the other wants, both wait for ever.
+--- scene | deadlock
+Walk both threads into the trap. Then change the order, and try again.
+--- predict | mutex
+?? Which habit prevents that kind of deadlock?
+* Always take locks in the same order
+- Always use more locks :: More locks bring more ways to get stuck.
+- Lock for as long as possible :: The shorter the better.
+>>> why
+If everyone takes A before B, nobody can hold B while waiting for A. Better still, hold only one lock at a time.
+--- predict | mutex | concept
+use std::sync::Mutex;
+
+fn main() {
+    let m = Mutex::new(vec![1, 2, 3]);
+    if let Some(n) = m.lock().unwrap().pop() {
+        m.lock().unwrap().push(n * 2);
+    }
+    println!("{:?}", m.lock().unwrap());
+}
+?? The Rust edition matters here, but on every edition one thing is true of the *inner* `lock()`. Which?
+* It gets stuck, because the first guard lives until the `if let` body ends
+- It works, because `pop()` is finished :: `pop` is, but the guard it came through is a temporary value, and it stays until the end of the `if let`.
+- It doesn't compile :: The compiler can't detect a deadlock.
+>>> why
+Put the first step on a line of its own, `let n = m.lock().unwrap().pop();`. The guard is then gone at the semicolon. Hold locks briefly, and make it *visible* how long you do.
+--- task | mutex | A shared scoreboard
+`Board` can be cloned, and all clones show the same scores. It must work from several threads.
+
+- `add(name, points)` adds to someone's score
+- `top()` returns the name and score of the leader, or `None`. On a tie, the name that comes first in the alphabet wins.
+>>> code
+use std::collections::HashMap;
+
+#[derive(Clone, Default)]
+struct Board {
+    scores: HashMap<String, u32>,
+}
+
+impl Board {
+    fn add(&self, name: &str, points: u32) {
+    }
+    fn top(&self) -> Option<(String, u32)> {
+        None
+    }
+}
+
+fn main() {
+}
+>>> tests
+use std::thread;
+#[test] fn adds_up() { let b = Board::default(); b.add("ann", 3); b.add("bo", 4); b.add("ann", 2); assert_eq!(b.top(), Some(("ann".into(), 5))); }
+#[test] fn clones_share() { let a = Board::default(); let b = a.clone(); b.add("x", 1); assert_eq!(a.top(), Some(("x".into(), 1))); }
+#[test] fn many_threads() { let b = Board::default(); let hs: Vec<_> = (0..8).map(|_| { let b = b.clone(); thread::spawn(move || for _ in 0..500 { b.add("t", 1) }) }).collect(); for h in hs { h.join().unwrap(); } assert_eq!(b.top(), Some(("t".into(), 4000))); }
+#[test] fn ties() { let b = Board::default(); b.add("zoe", 1); b.add("al", 1); assert_eq!(b.top().unwrap().0, "al"); assert_eq!(Board::default().top(), None); }
+>>> hints
+- The field becomes `Arc<Mutex<HashMap<String, u32>>>`. All the derives keep working.
+- For the tie: `max_by_key(|(name, points)| (**points, std::cmp::Reverse(name.as_str())))`, or a plain loop.
+>>> solution
+use std::cmp::Reverse;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone, Default)]
+struct Board {
+    scores: Arc<Mutex<HashMap<String, u32>>>,
+}
+
+impl Board {
+    fn add(&self, name: &str, points: u32) {
+        let mut scores = self.scores.lock().unwrap();
+        *scores.entry(name.to_string()).or_insert(0) += points;
+    }
+    fn top(&self) -> Option<(String, u32)> {
+        let scores = self.scores.lock().unwrap();
+        scores
+            .iter()
+            .max_by_key(|(name, points)| (**points, Reverse(name.as_str())))
+            .map(|(name, points)| (name.clone(), *points))
+    }
+}
+
+fn main() {
+}
+>>> why
+The `Arc<Mutex<…>>` is hidden inside. Users of `Board` see `&self` methods and never touch a lock. That's a good shape for shared state.
+
+=== pa-4 | Passing messages
+goal: Let threads talk instead of share.
+--- say
+The other way: don't share at all. Send the values. A **channel** has a sending end and a receiving end, and what you send **moves**. From then on it belongs to the other side, so there's nothing left to argue about.
+--- code
+use std::sync::mpsc;
+use std::thread;
+
+fn main() {
+    let (tx, rx) = mpsc::channel();
+    for id in 0..3 {
+        let tx = tx.clone();
+        thread::spawn(move || {
+            tx.send(id * 10).unwrap();
+        });
+    }
+    drop(tx);                       // ours too, or the loop below never ends
+    let mut all: Vec<i32> = rx.iter().collect();
+    all.sort();
+    println!("{all:?}");
+}
+--- say
+The receiver's loop ends when **every sender is gone**. No "finished" message is needed: ownership tells the story.
+--- verdict | channel
+use std::sync::mpsc;
+
+fn main() {
+    let (tx, rx) = mpsc::channel();
+    let msg = String::from("hi");
+    tx.send(msg).unwrap();
+    println!("{} {}", msg, rx.recv().unwrap());
+}
+= E0382
+>>> why
+Sending gives it away. If both sides could still change `msg`, we'd be back at the race.
+--- predict | channel
+?? In the example above, what happens without the line `drop(tx)`?
+* The program waits for ever
+- Nothing changes :: The original `tx` still exists, so a message *could* still come.
+- It panics :: Waiting isn't an error.
+>>> why
+`main` waits for messages that only `main` could send. If your program hangs at the end, look for a sender that is still alive.
+--- say
+`sync_channel(n)` has room for only `n` messages, and a sender who finds it full must wait. That is worth a lot. If one side is faster, an unbounded queue grows until memory runs out. A bounded one slows the fast side down, and this is called *backpressure*.
+--- predict | channel
+?? Share with a `Mutex`, or send through a channel? Several threads read pages, and one thread writes the results to a file.
+* A channel
+- A mutex around the file :: It works, but all the readers would wait for the slow file.
+>>> why
+Work that *flows* from one place to the next suits a channel. State that many look at and update suits a mutex. Real programs use both.
+--- task | channel | A worker pool
+Start `workers` threads. Together they apply `job` to all items. Return the results in the **original order**.
+
+All workers take from the same queue. The receiving end can't be cloned, so think of a way to share it.
+>>> code
+fn pool(items: Vec<u64>, workers: usize, job: fn(u64) -> u64) -> Vec<u64> {
+    items.into_iter().map(job).collect()
+}
+
+fn main() {
+    println!("{:?}", pool(vec![1, 2, 3], 2, |n| n * n));
+}
+>>> tests
+use std::time::{Duration, Instant};
+#[test] fn results_in_order() { assert_eq!(pool((0..50).collect(), 4, |n| n * n), (0..50).map(|n| n * n).collect::<Vec<u64>>()); }
+#[test] fn nothing_to_do() { assert_eq!(pool(vec![], 3, |n| n), Vec::<u64>::new()); }
+#[test] fn really_at_the_same_time() { let t = Instant::now(); pool(vec![1; 8], 8, |n| { std::thread::sleep(Duration::from_millis(60)); n }); assert!(t.elapsed() < Duration::from_millis(300), "the jobs ran one after another"); }
+>>> hints
+- `Arc<Mutex<Receiver<(usize, u64)>>>`: send each item together with its position.
+- A worker: `loop { let next = jobs.lock().unwrap().recv(); let Ok((i, x)) = next else { break }; … }`. Taking the job on a line of its own lets go of the lock *before* the work begins.
+- The results come back through a second channel, as `(position, result)`. Sort them or put them in place.
+>>> solution
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+
+fn pool(items: Vec<u64>, workers: usize, job: fn(u64) -> u64) -> Vec<u64> {
+    let (tx, rx) = mpsc::channel();
+    for pair in items.into_iter().enumerate() {
+        tx.send(pair).unwrap();
+    }
+    drop(tx);
+
+    let rx = Arc::new(Mutex::new(rx));
+    let (out, results) = mpsc::channel();
+    for _ in 0..workers {
+        let (rx, out) = (Arc::clone(&rx), out.clone());
+        thread::spawn(move || loop {
+            let next = rx.lock().unwrap().recv();
+            let Ok((i, x)) = next else { break };
+            out.send((i, job(x))).unwrap();
+        });
+    }
+    drop(out);
+
+    let mut done: Vec<(usize, u64)> = results.iter().collect();
+    done.sort();
+    done.into_iter().map(|(_, r)| r).collect()
+}
+
+fn main() {
+    println!("{:?}", pool(vec![1, 2, 3], 2, |n| n * n));
+}
+>>> why
+You have just written the core of a thread pool. Every web server has one of these inside, or something that behaves like it.
+
+=== pa-5 | Atomics
+goal: Use the smallest shared thing there is, and know its limits.
+--- say
+For a single number or flag, a mutex is a large tool. Processors have instructions that read, change and write in one step that nobody can interrupt. The **atomic** types give you those, and they work through `&self`.
+--- code
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+
+fn main() {
+    let hits = AtomicU64::new(0);
+    thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| for _ in 0..1000 { hits.fetch_add(1, Ordering::Relaxed); });
+        }
+    });
+    println!("{}", hits.load(Ordering::Relaxed));
+}
+--- say
+# What is that Ordering?
+Processors and compilers rearrange memory accesses to be faster. One thread never notices. A second thread, watching, could.
+
+- `Relaxed`: only this one number is right. Good for counters.
+- `Release` when writing and `Acquire` when reading: "everything I did **before** this write is visible to whoever sees it." For a flag that says *the data is ready*.
+- `SeqCst`: the strictest. When in doubt, this one.
+--- predict | atomic
+?? Thread A fills a buffer and then sets `ready` to true. Thread B waits for `ready` and reads the buffer. Which ordering does A need for its write?
+* `Release`
+- `Relaxed` :: Then B might see `ready` before the contents of the buffer.
+- None, `ready` can be a normal `bool` :: That would be a data race, and Rust wouldn't let you write it.
+>>> why
+`Release` packs the parcel, and `Acquire` opens it. The two always go together.
+--- predict | atomic
+?? Two threads run `if stock.load(SeqCst) > 0 { stock.fetch_sub(1, SeqCst); }`. One item is left. What can happen?
+* Both take it, and the counter wraps around below zero
+- Nothing bad, since every step is atomic :: Each step is. The *pair* isn't. Between looking and taking, the other thread can get in.
+- One of them panics :: `fetch_sub` doesn't check for overflow. It wraps.
+>>> why
+Two atomic steps don't make one atomic action. Either do it in one step, with `fetch_update` or `compare_exchange`, or use a mutex.
+--- task | atomic | Tickets
+Fix `take`, so that no more tickets are ever sold than there are. It returns whether you got one.
+>>> code
+use std::sync::atomic::{AtomicU32, Ordering};
+
+struct Tickets {
+    left: AtomicU32,
+}
+
+impl Tickets {
+    fn take(&self) -> bool {
+        if self.left.load(Ordering::SeqCst) > 0 {
+            std::thread::yield_now();
+            self.left.fetch_sub(1, Ordering::SeqCst);
+            return true;
+        }
+        false
+    }
+}
+
+fn main() {
+}
+>>> tests
+#[test] fn sells_and_stops() { let t = Tickets { left: AtomicU32::new(2) }; assert_eq!((t.take(), t.take(), t.take()), (true, true, false)); assert_eq!(t.left.into_inner(), 0); }
+#[test] fn never_too_many() { for _ in 0..300 { let t = Tickets { left: AtomicU32::new(3) }; let sold = AtomicU32::new(0); std::thread::scope(|s| for _ in 0..4 { s.spawn(|| for _ in 0..3 { if t.take() { sold.fetch_add(1, Ordering::SeqCst); } }); }); assert_eq!(sold.into_inner(), 3); } }
+>>> hints
+- `fetch_update(set, fetch, |n| …)` calls your closure with the current value. Return `Some(new)` to change it, or `None` to leave it.
+- `n.checked_sub(1)` is exactly such an `Option`.
+>>> solution
+use std::sync::atomic::{AtomicU32, Ordering};
+
+struct Tickets {
+    left: AtomicU32,
+}
+
+impl Tickets {
+    fn take(&self) -> bool {
+        self.left
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+    }
+}
+
+fn main() {
+}
+>>> why
+If somebody else gets in between, `fetch_update` notices that the value has changed and tries again. Data races are impossible in safe Rust, but *race conditions*, bugs in the order of things, are still yours to think about.
+
+=== pa-6 | Futures
+goal: Understand async by building the machine that runs it.
+--- say
+A thread that waits for the network does nothing, yet still occupies memory. With ten thousand connections that hurts. **Async** lets one thread look after many tasks: whenever one has to wait, another gets its turn.
+
+An `async fn` doesn't run when you call it. It returns a **future**: a value that *can be driven forwards*. Its whole interface is one question, "are you done?"
+
+```fn poll(…) -> Poll<T>    // Ready(value) or Pending```
+--- scene | poll
+You are the executor. Poll the tasks, and see what each one does until it has to wait.
+--- say
+Like iterators, futures are lazy. `.await` means: poll this until it's ready, and whenever it isn't, let others go first. The compiler turns the function into a state machine, an enum with one variant for each place where it can pause.
+
+Something has to do the polling. This is the smallest executor there is, complete:
+--- code
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+fn block_on<F: Future>(future: F) -> F::Output {
+    let mut future = pin!(future);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(v) = future.as_mut().poll(&mut cx) {
+            return v;
+        }
+        std::thread::yield_now();       // a real one sleeps until it's woken
+    }
+}
+
+async fn double(n: i32) -> i32 { n * 2 }
+
+async fn work() -> i32 {
+    let a = double(4).await;
+    let b = double(a).await;
+    a + b
+}
+
+fn main() {
+    println!("{}", block_on(work()));
+}
+--- predict | future
+async fn hello() { println!("hello"); }
+
+fn main() {
+    let f = hello();
+    println!("made it");
+    drop(f);
+}
+?? What does this print?
+* made it
+- hello ⏎ made it :: Calling an `async fn` only builds the future.
+- made it ⏎ hello :: Nobody ever polled it.
+>>> why
+A future that isn't polled does nothing. Forgetting `.await` is the most common async mistake, and the compiler warns about it.
+--- say
+Two words you'll meet. A **`Waker`** is how a waiting future says "ask me again now", so that the executor may sleep in the meantime. **`Pin`** promises that a future won't be moved in memory any more once it has started, because its state may contain references to itself.
+--- predict | future
+?? In an async task you call `std::thread::sleep(5 seconds)`. What happens?
+* All tasks on that thread stand still for five seconds
+- Only this task waits :: That would be `tokio::time::sleep(…).await`, which gives up its turn.
+- It doesn't compile :: Unfortunately it does.
+>>> why
+Tasks take turns only at an `.await`. Whatever works or blocks for long between two of them holds up everyone. Move such work to `spawn_blocking` or to a thread of its own.
+--- task | future | A future by hand
+Write `Countdown`. It answers `Pending` as many times as its number says, and then `Ready("lift-off")`. Each time it says `Pending` it must wake the waker, or a real executor would never ask again.
+>>> code
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+struct Countdown(u32);
+
+impl Future for Countdown {
+    type Output = &'static str;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Poll::Ready("too soon")
+    }
+}
+
+fn main() {
+}
+>>> tests
+use std::sync::{Arc, atomic::{AtomicU32, Ordering}}; use std::task::{Wake, Waker};
+struct Count(AtomicU32); impl Wake for Count { fn wake(self: Arc<Self>) { self.0.fetch_add(1, Ordering::SeqCst); } }
+fn drive(n: u32) -> (u32, u32, &'static str) { let c = Arc::new(Count(AtomicU32::new(0))); let w = Waker::from(c.clone()); let mut cx = Context::from_waker(&w); let mut f = std::pin::pin!(async move { Countdown(n).await }); let mut polls = 0; loop { polls += 1; assert!(polls < 50, "it never gets ready"); if let Poll::Ready(v) = f.as_mut().poll(&mut cx) { return (polls, c.0.load(Ordering::SeqCst), v); } } }
+#[test] fn ready_at_once() { assert_eq!(drive(0), (1, 0, "lift-off")); }
+#[test] fn three_times_pending() { let (polls, _, v) = drive(3); assert_eq!((polls, v), (4, "lift-off")); }
+#[test] fn wakes_each_time() { assert_eq!(drive(3).1, 3); }
+>>> hints
+- `self.0` works through the `Pin`, since nothing in here points at itself.
+- `cx.waker().wake_by_ref();` before you return `Poll::Pending`.
+>>> solution
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+struct Countdown(u32);
+
+impl Future for Countdown {
+    type Output = &'static str;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if self.0 == 0 {
+            return Poll::Ready("lift-off");
+        }
+        self.0 -= 1;
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    }
+}
+
+fn main() {
+}
+>>> why
+Every async library is made of this: small state machines that answer "not yet" or "here you are".
+
+=== pa-7 | Living with async
+goal: Structure real async code, and know when not to use it.
+--- say
+In practice you use a ready-made runtime. The usual one is **tokio**, and it's on this app's shelf. In the Bench, `cargo add tokio --features full` works without a connection.
+
+```#[tokio::main]
+async fn main() {
+    let (a, b) = tokio::join!(load("a"), load("b"));   // both at once
+    let t = tokio::spawn(async { heavy().await });     // a task of its own
+    tokio::select! {
+        r = t => println!("finished: {r:?}"),
+        _ = tokio::time::sleep(LIMIT) => println!("too slow"),
+    }
+}```
+--- predict | asyncuse
+?? `let a = load("a").await; let b = load("b").await;` Each takes one second. How long do both take?
+* Two seconds
+- One second :: `await` waits. The second load hasn't even begun, since futures are lazy.
+>>> why
+`async` doesn't mean "at the same time". You have to ask for that with `join!`, or with `spawn`.
+--- predict | asyncuse
+?? `select!` takes the branch that finishes first. What happens to the other future?
+* It is dropped where it stands
+- It goes on in the background :: Only spawned tasks do that.
+- `select!` waits for it :: That would be `join!`.
+>>> why
+Any `.await` can be the last thing a future ever does. This is **cancellation**. It's elegant, because a timeout works for everything, and it's a trap if a half-finished change must not be left behind.
+--- say
+# Do you need it?
+Async is for *waiting* on many things. It makes nothing compute faster, and it has a price: harder error messages, and a runtime.
+
+- thousands of connections: async
+- calculating on all cores: threads, or `rayon`
+- a few parallel things: threads
+- a command-line tool that reads a file: none of these
+--- predict | asyncuse
+?? You want to make 500 photos smaller, using all cores. What fits?
+* Threads or `rayon`
+- Async tasks :: There's nothing to wait for here, only work. The tasks would block one another.
+>>> why
+Waiting: async. Working: threads.
+--- predict | asyncuse
+?? In an async task you lock a `std::sync::Mutex`, and hold the guard across an `.await`. What's the danger?
+* While this task waits, others that want the lock block the whole thread
+- None, a mutex is a mutex :: The guard now lives as long as the wait does, and that can be long.
+>>> why
+Get what you need out of the lock, let go, and then `await`. The compiler helps: such a future usually isn't `Send`, and `tokio::spawn` refuses it.
+--- task | asyncuse | Both at once
+Without a runtime, write `join`: it drives two futures *together* and returns both results. In each round, poll each one that isn't finished yet. `Countdown` counts one step per poll, so the time taken is visible.
+>>> code
+use std::future::Future;
+use std::pin::{pin, Pin};
+use std::task::{Context, Poll, Waker};
+
+struct Countdown(u32);
+impl Future for Countdown {
+    type Output = u32;
+    fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<u32> {
+        if self.0 == 0 { return Poll::Ready(7); }
+        self.0 -= 1;
+        Poll::Pending
+    }
+}
+
+/// Both results, and the number of rounds it took.
+fn join<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output, u32) {
+    let mut cx = Context::from_waker(Waker::noop());
+    let (mut a, mut b) = (pin!(a), pin!(b));
+    todo!()
+}
+
+fn main() {
+    println!("{:?}", join(Countdown(3), Countdown(5)));
+}
+>>> tests
+#[test] fn both_results() { let (a, b, _) = join(async { "x" }, async { 5 }); assert_eq!((a, b), ("x", 5)); }
+#[test] fn as_long_as_the_slower_one() { assert_eq!(join(Countdown(3), Countdown(5)).2, 6); assert_eq!(join(Countdown(5), Countdown(3)).2, 6); }
+#[test] fn finished_ones_are_left_alone() { let (a, b, _) = join(async { 1 }, Countdown(4)); assert_eq!((a, b), (1, 7)); }
+>>> hints
+- Keep `let mut ra = None;` and `let mut rb = None;` for the results.
+- Poll only while the result is still missing. An `async` block panics when it's polled after it has finished.
+- After each round: `if ra.is_some() && rb.is_some()`, and then take them out.
+>>> solution
+use std::future::Future;
+use std::pin::{pin, Pin};
+use std::task::{Context, Poll, Waker};
+
+struct Countdown(u32);
+impl Future for Countdown {
+    type Output = u32;
+    fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<u32> {
+        if self.0 == 0 { return Poll::Ready(7); }
+        self.0 -= 1;
+        Poll::Pending
+    }
+}
+
+/// Both results, and the number of rounds it took.
+fn join<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output, u32) {
+    let mut cx = Context::from_waker(Waker::noop());
+    let (mut a, mut b) = (pin!(a), pin!(b));
+    let (mut ra, mut rb) = (None, None);
+    let mut rounds = 0;
+    loop {
+        rounds += 1;
+        if ra.is_none() {
+            if let Poll::Ready(v) = a.as_mut().poll(&mut cx) { ra = Some(v); }
+        }
+        if rb.is_none() {
+            if let Poll::Ready(v) = b.as_mut().poll(&mut cx) { rb = Some(v); }
+        }
+        if ra.is_some() && rb.is_some() {
+            return (ra.unwrap(), rb.unwrap(), rounds);
+        }
+    }
+}
+
+fn main() {
+    println!("{:?}", join(Countdown(3), Countdown(5)));
+}
+>>> why
+Six rounds, not ten. One thread, two tasks, and neither waited for the other. That is all concurrency is.

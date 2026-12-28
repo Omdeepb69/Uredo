@@ -1,0 +1,86 @@
+# Builds the app from nothing, proves the course, signs the APK and puts it on the Releases page.
+#
+#   A tag such as v1.1       publishes that version. The tag has to match versionName in app/build.gradle.kts.
+#   "Run workflow" by hand   does the same and leaves a draft that only you can see.
+#
+# It needs two repository secrets: UREDO_KEY (the keystore, in base64) and UREDO_KEY_PASSWORD.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: release
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Which version
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=v$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "$v" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but versionName in app/build.gradle.kts says ${v#v}. Raise versionName and versionCode first."; exit 1
+          fi
+          state=$(gh release view "$v" -R "$GITHUB_REPOSITORY" --json isDraft --jq 'if .isDraft then "draft" else "published" end' 2>/dev/null || echo new)
+          echo "tag=$v" >> "$GITHUB_OUTPUT"; echo "state=$state" >> "$GITHUB_OUTPUT"
+          [ "$state" != published ] || echo "::notice::$v is already published, so there is nothing to build."
+
+      - name: Rust
+        if: steps.v.outputs.state != 'published'
+        run: |
+          r=$(cat toolchain/RUST_VERSION)
+          rustup toolchain install "$r" --profile minimal --target aarch64-linux-android
+          rustup default "$r"
+
+      - name: Build, and prove the course
+        if: steps.v.outputs.state != 'published'
+        env:
+          UREDO_UNSIGNED: "1"
+        run: JAVA_HOME=$JAVA_HOME_21_X64 ./build.sh aarch64
+
+      - name: Sign
+        if: steps.v.outputs.state != 'published'
+        env:
+          UREDO_KEY: ${{ secrets.UREDO_KEY }}
+          UREDO_KEY_PASSWORD: ${{ secrets.UREDO_KEY_PASSWORD }}
+        run: |
+          [ -n "$UREDO_KEY" ] || { echo "::error::The secret UREDO_KEY is missing."; exit 1; }
+          trap 'rm -f "$RUNNER_TEMP/key.jks"' EXIT
+          base64 -d <<< "$UREDO_KEY" > "$RUNNER_TEMP/key.jks"
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$bt/apksigner" sign --ks "$RUNNER_TEMP/key.jks" --ks-pass env:UREDO_KEY_PASSWORD --ks-key-alias uredo --v1-signing-enabled false dist/uredo-arm64.apk
+          "$bt/apksigner" verify --print-certs dist/uredo-arm64.apk
+          rm -f dist/*.idsig
+
+      - name: Release
+        if: steps.v.outputs.state != 'published'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
+          STATE: ${{ steps.v.outputs.state }}
+        run: |
+          cd dist
+          sha256sum uredo-arm64.apk | tee uredo-arm64.apk.sha256
+          cat > notes.md <<X
+          For phones and tablets with a 64-bit ARM processor and Android 10 or later. Download \`uredo-arm64.apk\` on the device, open it, and allow installing from that source. It installs over an earlier version and keeps your progress.
+
+          Rust $(cat ../toolchain/RUST_VERSION) is inside. SHA-256: \`$(cut -d' ' -f1 uredo-arm64.apk.sha256)\`
+          X
+          export GH_REPO=$GITHUB_REPOSITORY
+          [ "$STATE" = draft ] || gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Uredo ${TAG#v}" --notes-file notes.md
+          gh release upload "$TAG" uredo-arm64.apk uredo-arm64.apk.sha256 --clobber
+          gh release edit "$TAG" --target "$GITHUB_SHA" --notes-file notes.md
+          [ "$GITHUB_REF_TYPE" != tag ] || gh release edit "$TAG" --draft=false

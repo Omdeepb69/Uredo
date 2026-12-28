@@ -1,0 +1,809 @@
+=== cr-1 | Modules
+goal: Divide a program so that its parts can change without each other.
+--- say
+A **module** is a named box for code. Everything in it is private until you write `pub`. Private doesn't mean secret. It means: *only this module has to care when it changes.*
+--- code
+mod oven {
+    pub struct Oven { celsius: u32 }            // the type is public, the field isn't
+
+    impl Oven {
+        pub fn new() -> Self { Oven { celsius: 0 } }
+        pub fn heat(&mut self, to: u32) { self.celsius = check(to); }
+        pub fn celsius(&self) -> u32 { self.celsius }
+    }
+
+    fn check(t: u32) -> u32 { t.min(250) }      // nobody else's business
+}
+
+use oven::Oven;
+
+fn main() {
+    let mut o = Oven::new();
+    o.heat(900);
+    println!("{}", o.celsius());
+}
+--- verdict | module
+mod oven {
+    pub struct Oven { celsius: u32 }
+    impl Oven { pub fn new() -> Self { Oven { celsius: 0 } } }
+}
+
+fn main() {
+    let mut o = oven::Oven::new();
+    o.celsius = 900;
+}
+= E0616
+>>> why
+And that is the point. The limit of 250 holds because there is no way around `heat`. If the field were public, every line of the program could break it.
+--- say
+# Files
+A module can live in a file of its own. `mod oven;` with a semicolon means: look in `oven.rs`, or in `oven/mod.rs`. The files make a tree, and `main.rs` or `lib.rs` is its root.
+
+- `crate::a::b` starts at the root
+- `super::x` is one level up
+- `use` only makes a shorter name, it doesn't load anything
+- `pub(crate)` is visible in the whole crate, but not outside
+--- predict | module
+?? In which order would you divide a growing program?
+* By topic: `orders`, `prices`, `storage`
+- By kind: `structs`, `enums`, `functions` :: Then every change touches every file.
+- One file per type :: You'd need to open twelve files to understand one idea.
+>>> why
+What changes together belongs together. The test: can you describe the module in one sentence without "and"?
+--- task | module | Close the door
+A `Stock` must never go below zero, but `main` can reach right in. Put `Stock` in a module `store`, make the field private, and offer `Stock::new(n)`, `count()`, and `take(n) -> bool`.
+>>> code
+struct Stock {
+    count: u32,
+}
+
+fn main() {
+    let mut s = Stock { count: 3 };
+    s.count -= 1;
+    println!("{}", s.count);
+}
+>>> tests
+use super::store::Stock;
+#[test] fn takes_some() { let mut s = Stock::new(3); assert!(s.take(2)); assert_eq!(s.count(), 1); }
+#[test] fn refuses_too_many() { let mut s = Stock::new(3); assert!(!s.take(4)); assert_eq!(s.count(), 3); }
+#[test] fn everything() { let mut s = Stock::new(3); assert!(s.take(3)); assert_eq!(s.count(), 0); }
+>>> hints
+- `mod store { pub struct Stock { count: u32 } impl Stock { pub fn … } }`
+- `main` has to go through the front door now too: `use store::Stock;`
+>>> solution
+mod store {
+    pub struct Stock {
+        count: u32,
+    }
+
+    impl Stock {
+        pub fn new(count: u32) -> Self {
+            Stock { count }
+        }
+        pub fn count(&self) -> u32 {
+            self.count
+        }
+        pub fn take(&mut self, n: u32) -> bool {
+            if n > self.count {
+                return false;
+            }
+            self.count -= n;
+            true
+        }
+    }
+}
+
+use store::Stock;
+
+fn main() {
+    let mut s = Stock::new(3);
+    s.take(1);
+    println!("{}", s.count());
+}
+
+=== cr-2 | Cargo
+goal: Read a manifest, add a dependency, and judge whether you should.
+--- say
+A **crate** is what the compiler builds in one go: a program or a library. **Cargo** builds crates, fetches other people's, runs tests and much more. `Cargo.toml` says what your crate needs.
+
+```[package]
+name = "sporecast"
+version = "0.3.1"
+edition = "2024"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+regex = "1.10"
+
+[dev-dependencies]      # only for tests
+rand = "0.9"```
+--- predict | cargo
+?? `regex = "1.10"`. Which versions may Cargo choose?
+* 1.10 and anything newer below 2.0
+- Exactly 1.10.0 :: For that you'd write `=1.10.0`.
+- Anything newer, including 2.0 :: A new first number means: *something may break.*
+>>> why
+That is semantic versioning. Major: may break you. Minor: something new. Patch: something repaired. Below 1.0, the second number counts as major.
+--- say
+`Cargo.lock` records the exact versions chosen, so that the build is the same tomorrow and on another machine. Commit it.
+
+The commands you'll use every day:
+
+- `cargo check` only checks, and is much faster than building
+- `cargo run`, `cargo test`
+- `cargo build --release` is slow to build and fast to run
+- `cargo clippy` gives advice from hundreds of experienced eyes
+- `cargo fmt` ends all arguments about layout
+- `cargo doc` builds the documentation
+--- predict | cargo
+?? A user says your program is slow. They built it with `cargo build`. What do you ask first?
+* Did you build with `--release`?
+- Which processor do you have? :: Later, perhaps. A factor of 10 to 100 is hiding somewhere else.
+>>> why
+Without `--release` nothing is optimised, and there are extra checks. Never judge speed in a debug build.
+--- say
+# Is it worth it?
+Every dependency is code that you ship but didn't read. Ask: how much would I have to write myself? How often would I get it wrong? Who looks after it?
+
+For regular expressions, cryptography and dates, take the crate. To pad a string on the left, don't.
+
+This app carries a shelf of crates that work without a connection: `anyhow`, `clap`, `itertools`, `rand`, `rayon`, `regex`, `serde`, `serde_json`, `thiserror`, `tokio`.
+--- predict | cargo
+?? Your library has a feature that needs a heavy dependency, and few people use it. What do you do?
+* Make the dependency optional, behind a Cargo *feature*
+- Always include it :: Then everyone pays for something few need.
+- Publish two versions of the library :: Then you maintain two.
+>>> why
+`serde` does that with `derive`. Features should only ever *add* things, because Cargo switches on everything that anyone in the build asks for.
+
+=== cr-3 | Tests
+goal: Write tests that catch mistakes and survive changes.
+--- say
+A test is a function with `#[test]`. If it panics, it has failed. Unit tests live in the same file, inside a module that exists only for testing.
+--- code
+fn slug(title: &str) -> String {
+    title.to_lowercase().split_whitespace().collect::<Vec<_>>().join("-")
+}
+
+fn main() { println!("{}", slug("Hello Big World")); }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn joins_words_with_dashes() {
+        assert_eq!(slug("Hello Big World"), "hello-big-world");
+    }
+
+    #[test]
+    fn ignores_extra_spaces() {
+        assert_eq!(slug("  a   b "), "a-b");
+    }
+}
+--- say
+There are three kinds:
+
+- **unit tests**, next to the code, may see private things
+- **integration tests** in `tests/` use your crate as a stranger would
+- **doc tests**: the examples in your documentation are compiled and run, so they can't go out of date
+--- predict | test
+?? What's the best name for a test?
+* `empty_input_gives_none`
+- `test1` :: When it fails, you know nothing.
+- `test_parse_function` :: Which part of it? What was expected?
+>>> why
+The name of a failed test should already be the bug report.
+--- say
+# What to test
+Not everything. Test **decisions** and **edges**: empty, one, many. Zero, the largest. Just before the limit, exactly on it, just past it. And every bug that you fix, so that it never comes back.
+
+Test *what* it does, not *how*. If a test breaks although nothing changed for the user, it was tied to the wrong thing.
+--- predict | test
+?? `fn discount(items: u32) -> u32` gives 10 % from 5 items on. Which inputs tell you the most?
+* 4, 5 and 0
+- 1, 2 and 3 :: They all lie on the same side of the limit.
+- 100, 1000 and 10000 :: Same here.
+>>> why
+Mistakes sit on the borders. Was it `>` or `>=`? Only a 5 can tell you.
+--- task | test | Tests for somebody else's code
+Now the other way round. `clip` is right, but nobody has tested it. Write at least three tests in the module.
+
+I will then run your tests against several **broken** versions of `clip`. Your tests have to catch every one.
+>>> code
+/// Shortens `s` to at most `max` characters. If something was
+/// cut off, the last character is replaced by '…'.
+fn clip(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+fn main() {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_text_is_left_alone() {
+        assert_eq!(clip("abc", 10), "abc");
+    }
+}
+>>> tests
+// Each broken version gets the learner's own tests pasted behind it and is compiled and run.
+fn own() -> String { let me = include_str!(file!()); let i = me.find("#[cfg(test)]").expect("the test module is missing"); let rest = &me[i..]; let j = rest[1..].find("#[cfg(test)]").map_or(rest.len(), |j| j + 1); rest[..j].to_string() }
+fn caught(name: &str, body: &str) -> bool { let d = std::env::temp_dir().join(format!("mutant-{}-{name}", std::process::id())); std::fs::create_dir_all(&d).unwrap(); let src = d.join("m.rs"); let bin = d.join("m"); std::fs::write(&src, format!("#![allow(warnings)]\nfn clip(s: &str, max: usize) -> String {{ {body} }}\nfn main() {{}}\n{}", own())).unwrap(); let ok = std::process::Command::new(std::env::var("RUSTC").unwrap_or("rustc".into())).args(["--edition=2024", "--test", "-Cdebuginfo=0", "-o"]).arg(&bin).arg(&src).output().unwrap(); assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr)); let run = match std::env::var("UREDO_EXEC") { Ok(l) => std::process::Command::new(l).arg(&bin).output(), _ => std::process::Command::new(&bin).output() }.unwrap(); let _ = std::fs::remove_dir_all(&d); !run.status.success() }
+#[test] fn catches_a_wrong_limit() { assert!(caught("a", "if s.chars().count() < max { return s.to_string(); } let mut o: String = s.chars().take(max.saturating_sub(1)).collect(); o.push('…'); o"), "this version also shortens text that fits exactly, and your tests let it pass"); }
+#[test] fn catches_one_too_long() { assert!(caught("b", "if s.chars().count() <= max { return s.to_string(); } let mut o: String = s.chars().take(max).collect(); o.push('…'); o"), "this version returns one character too many, and your tests let it pass"); }
+#[test] fn catches_counting_bytes() { assert!(caught("c", "if s.len() <= max { return s.to_string(); } let mut o: String = s.chars().take(max.saturating_sub(1)).collect(); o.push('…'); o"), "this version counts bytes instead of characters, and your tests let it pass"); }
+#[test] fn catches_a_missing_mark() { assert!(caught("d", "s.chars().take(max).collect()"), "this version forgets the …, and your tests let it pass"); }
+>>> hints
+- One text that fits **exactly**: `clip("abcd", 4)`.
+- One that is cut, checking the whole result: `clip("abcdef", 4)` is `"abc…"`.
+- One with accents that fits by characters but not by bytes: `clip("éééé", 4)`.
+>>> solution
+/// Shortens `s` to at most `max` characters. If something was
+/// cut off, the last character is replaced by '…'.
+fn clip(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+fn main() {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_text_is_left_alone() {
+        assert_eq!(clip("abc", 10), "abc");
+    }
+
+    #[test]
+    fn an_exact_fit_is_left_alone() {
+        assert_eq!(clip("abcd", 4), "abcd");
+    }
+
+    #[test]
+    fn long_text_is_cut_and_marked() {
+        assert_eq!(clip("abcdef", 4), "abc…");
+    }
+
+    #[test]
+    fn letters_count_not_bytes() {
+        assert_eq!(clip("éééé", 4), "éééé");
+    }
+}
+>>> why
+What just happened to your tests is called *mutation testing*: break the code on purpose, and see if anyone notices. It's the most honest answer to "are my tests any good?"
+
+=== cr-4 | Interfaces for people
+goal: Design functions that are easy to use and hard to misuse.
+--- say
+Code is written once and called a hundred times. So design from the caller's side. Write the call you would *like* to write first, and then make it work.
+--- say
+**Take little, give much.** Borrow if you only look: `&str`, `&[T]`. Take ownership if you're going to keep it, so that the caller decides about cloning. Return owned things or views, but don't return `&String` or `&Vec<T>`.
+
+**No bare `bool`s.** What does `open("a.txt", true, false)` mean? `open("a.txt", Mode::Append)` answers by itself.
+
+**Name by cost.** `as_` is free, `to_` copies, `into_` uses up. The whole standard library keeps to that.
+--- predict | api
+?? A struct stores a name. Which constructor is best for callers?
+* `fn new(name: impl Into<String>)`
+- `fn new(name: &String)` :: A literal doesn't fit, and you'd have to copy even when the caller has no more use for theirs.
+- `fn new(name: &str)` :: Fine too, but it always copies, even when a `String` could have been handed over.
+>>> why
+It accepts `"Ada"` and `String::from("Ada")`, and the second one costs nothing. It pays off for constructors. For small private functions it's too much.
+--- predict | api
+?? `as_bytes()`, `to_uppercase()`, `into_bytes()`. Which one still leaves you with the `String`, without copying anything?
+* `as_bytes()`
+- `to_uppercase()` :: `to_` means that new memory is used.
+- `into_bytes()` :: `into_` uses the `String` up. That is also free, but the `String` is gone.
+>>> why
+Follow these names in your own code, and people will know your costs without reading it.
+--- say
+# Documentation
+`///` above an item is documentation in Markdown. Say what it does in one sentence, then what isn't obvious: when does it fail, when does it panic? And give an example, which will be run as a test.
+
+```/// Finds the longest word in `text`.
+///
+/// Returns `None` if there are no words.
+///
+/// # Examples
+/// ```
+/// assert_eq!(demo::longest("a bcd"), Some("bcd"));
+/// ```
+pub fn longest(text: &str) -> Option<&str>```
+--- say
+# Builders
+When there are many settings and most have sensible defaults, use a **builder**: methods that take `self`, change one thing, and return `self`.
+--- task | api | A builder
+Make this call possible: `Request::get("/x").header("a", "1").timeout(5).build()`.
+
+- `build()` returns `Result<Request, String>`
+- the timeout is 30 if none was given
+- if the path doesn't begin with `/`, it is an error
+>>> code
+#[derive(Debug, PartialEq)]
+struct Request {
+    path: String,
+    headers: Vec<(String, String)>,
+    timeout: u32,
+}
+
+struct Builder {
+}
+
+fn main() {
+}
+>>> tests
+#[test] fn with_everything() { let r = Request::get("/x").header("a", "1").header("b", "2").timeout(5).build().unwrap(); assert_eq!(r, Request { path: "/x".into(), headers: vec![("a".into(), "1".into()), ("b".into(), "2".into())], timeout: 5 }); }
+#[test] fn with_defaults() { let r = Request::get("/").build().unwrap(); assert_eq!((r.headers.len(), r.timeout), (0, 30)); }
+#[test] fn takes_owned_text_too() { assert!(Request::get(String::from("/a")).build().is_ok()); }
+#[test] fn a_bad_path() { assert!(Request::get("x").build().is_err()); }
+>>> hints
+- `Builder` can simply contain a `Request` that isn't finished.
+- `fn timeout(mut self, secs: u32) -> Self { self.request.timeout = secs; self }`
+- `impl Request { fn get(path: impl Into<String>) -> Builder { … } }`
+>>> solution
+#[derive(Debug, PartialEq)]
+struct Request {
+    path: String,
+    headers: Vec<(String, String)>,
+    timeout: u32,
+}
+
+struct Builder {
+    request: Request,
+}
+
+impl Request {
+    fn get(path: impl Into<String>) -> Builder {
+        Builder {
+            request: Request { path: path.into(), headers: Vec::new(), timeout: 30 },
+        }
+    }
+}
+
+impl Builder {
+    fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.request.headers.push((name.into(), value.into()));
+        self
+    }
+    fn timeout(mut self, secs: u32) -> Self {
+        self.request.timeout = secs;
+        self
+    }
+    fn build(self) -> Result<Request, String> {
+        if !self.request.path.starts_with('/') {
+            return Err(format!("path must begin with /: {}", self.request.path));
+        }
+        Ok(self.request)
+    }
+}
+
+fn main() {
+}
+>>> why
+All checks happen once, in `build`. Whoever holds a `Request` holds a valid one. That thought goes further in the next lesson.
+
+=== cr-5 | Types as guard rails
+goal: Let the compiler check rules that others write in comments.
+--- say
+"Call `connect` before `send`." "The text must have been checked already." Rules like these are often found in comments, and get forgotten. In Rust you can put many of them into types.
+--- say
+# Parse, don't validate
+A function that *checks* and returns `bool` forgets what it learned. The next function has to check again, or hope. Better: check **once**, and return a type that is the proof.
+--- code
+mod email {
+    #[derive(Debug, Clone)]
+    pub struct Email(String);                    // the field is private
+
+    impl Email {
+        pub fn parse(s: &str) -> Option<Email> {      // the only way in
+            let (user, host) = s.split_once('@')?;
+            (!user.is_empty() && host.contains('.')).then(|| Email(s.to_lowercase()))
+        }
+        pub fn as_str(&self) -> &str { &self.0 }
+    }
+}
+use email::Email;
+
+fn send(to: &Email) { println!("sending to {}", to.as_str()); }    // nothing to check
+
+fn main() {
+    if let Some(e) = Email::parse("Ada@Example.org") { send(&e); }
+    println!("{:?}", Email::parse("nonsense"));
+}
+--- say
+# States as types
+A connection that is closed can't send. Instead of testing that at run time, give each state **its own type**. Methods exist only where they make sense, and changing state uses up the old value.
+--- code
+struct Closed;
+struct Open { id: u32 }
+
+struct Connection<State> { state: State }
+
+impl Connection<Closed> {
+    fn new() -> Self { Connection { state: Closed } }
+    fn open(self) -> Connection<Open> { Connection { state: Open { id: 7 } } }
+}
+impl Connection<Open> {
+    fn send(&self, s: &str) { println!("{}: {s}", self.state.id); }
+    fn close(self) -> Connection<Closed> { Connection { state: Closed } }
+}
+
+fn main() {
+    let c = Connection::new().open();
+    c.send("hello");
+    let _closed = c.close();
+}
+--- verdict | typestate
+struct Closed;
+struct Open;
+struct Door<S>(S);
+
+impl Door<Closed> { fn open(self) -> Door<Open> { Door(Open) } }
+impl Door<Open> { fn walk_through(&self) {} }
+
+fn main() {
+    let d = Door(Closed);
+    d.walk_through();
+}
+= E0599
+>>> why
+There is no `walk_through` for a closed door. No check at run time, no panic, no test needed. The wrong program doesn't exist. It's called *typestate*, and the states cost nothing: `Closed` and `Open` are zero bytes.
+--- predict | typestate
+?? When is this *too much*?
+* When the state is known only at run time and changes often
+- Never, more types are always better :: Then you'd need an enum around all the states, and you'd be matching again.
+- When there are more than two states :: The number isn't the problem.
+>>> why
+Typestate fits sequences that you can *see in the source code*: set up, then use, then finish. For a connection that drops at any moment, an enum is right.
+--- task | typestate | A safe upload
+Make these steps the only possible ones: `Draft::new(text)`, then `.check()` which returns `Result<Checked, String>` (empty text is an error), then `.publish()` which returns the finished `String`, `"published: …"`.
+
+`publish` must not exist on a `Draft`, and nobody outside the module may be able to make a `Checked`.
+>>> code
+mod post {
+    pub struct Draft {
+        pub text: String,
+    }
+}
+
+fn main() {
+}
+>>> tests
+use super::post::Draft;
+#[test] fn the_whole_way() { assert_eq!(Draft::new("hi").check().ok().unwrap().publish(), "published: hi"); }
+#[test] fn empty_is_an_error() { assert!(Draft::new("").check().is_err()); assert!(Draft::new("  ").check().is_err()); }
+#[test] fn publish_only_when_checked() { let src = include_str!(file!()); let own = src.split("#[cfg(test)]").next().unwrap(); let d = own.find("impl Draft").expect("Draft needs an impl"); let end = own[d..].find("impl Checked").map_or(own.len(), |e| d + e); assert!(!own[d..end].contains("fn publish"), "a Draft can be published without a check"); }
+#[test] fn checked_is_closed() { let src = include_str!(file!()); let own = src.split("#[cfg(test)]").next().unwrap(); let c = own.find("struct Checked").expect("there is no Checked"); let body = &own[c..c + own[c..].find(|ch| ch == '}' || ch == ';').unwrap()]; assert!(!body.contains("pub "), "anyone could build a Checked, because its field is public"); }
+>>> hints
+- `pub struct Checked { text: String }`, with a private field.
+- `check(self)` uses the draft up and moves the text on.
+>>> solution
+mod post {
+    pub struct Draft {
+        text: String,
+    }
+
+    pub struct Checked {
+        text: String,
+    }
+
+    impl Draft {
+        pub fn new(text: impl Into<String>) -> Self {
+            Draft { text: text.into() }
+        }
+        pub fn check(self) -> Result<Checked, String> {
+            if self.text.trim().is_empty() {
+                return Err("there is nothing to publish".into());
+            }
+            Ok(Checked { text: self.text })
+        }
+    }
+
+    impl Checked {
+        pub fn publish(self) -> String {
+            format!("published: {}", self.text)
+        }
+    }
+}
+
+fn main() {
+    if let Ok(post) = post::Draft::new("hi").check() {
+        println!("{}", post.publish());
+    }
+}
+
+=== cr-6 | Good Rust
+goal: Tell code that merely compiles from code people enjoy reading.
+--- say
+Here is something that compiles and is right. Read it slowly, and count what bothers you.
+--- code | norun
+fn get_names(users: &Vec<User>, min: u32) -> Vec<String> {
+    let mut result: Vec<String> = Vec::new();
+    for i in 0..users.len() {
+        let user = users[i].clone();
+        if user.active == true {
+            if user.age >= min {
+                result.push(user.name.clone());
+            }
+        }
+    }
+    return result;
+}
+--- say
+What an experienced reader notices:
+
+- `&Vec<User>` should be `&[User]`
+- it loops over positions instead of items
+- it clones a whole `User` just to look at it
+- `== true` says nothing
+- `return` at the end isn't needed
+- it copies the names, although the caller may only want to read them
+--- code | norun
+fn active_names(users: &[User], min_age: u32) -> impl Iterator<Item = &str> {
+    users
+        .iter()
+        .filter(move |u| u.active && u.age >= min_age)
+        .map(|u| u.name.as_str())
+}
+--- say
+Shorter is not the goal. The goal is that **every word tells you something**. The second version says: active, old enough, the name. The caller decides whether to collect, count, or stop early.
+--- predict | idiom
+?? What is the most idiomatic way to write `if let Some(x) = o { x } else { return None }`?
+* `o?`
+- `o.unwrap()` :: That panics on `None`. A different meaning.
+- `match o { Some(x) => x, None => return None }` :: Right, but it's the long way of writing the same.
+>>> why
+The common case has the shortest spelling.
+--- predict | idiom
+?? The compiler complains, and a `.clone()` makes it go away. When is that fine?
+* When the copy is small or happens rarely, and you know it
+- Never :: A clone in the start-up code costs nothing. Don't tie yourself in knots over it.
+- Always, computers are fast :: In an inner loop it can be most of the run time.
+>>> why
+Clone *knowingly*, and it's a tool. Clone to silence an error you don't understand, and you've missed something about who owns what. Both happen to everyone at first.
+--- say
+# Read clippy
+`cargo clippy` knows more than 700 such habits and explains each. In every exercise here, it reads along after you pass. Work through its remarks for a few weeks, and most of the idiom comes by itself.
+--- task | idiom | Rewrite
+This works, and all the tests pass already. Make it *good*. It counts as done when clippy has nothing left to say, the function takes a slice, and there's no `clone` in it.
+>>> code
+fn summary(words: &Vec<String>) -> String {
+    let mut longest: String = String::new();
+    let mut count: usize = 0;
+    for i in 0..words.len() {
+        let w = words[i].clone();
+        if w.len() == 0 {
+            continue;
+        }
+        count = count + 1;
+        if w.len() > longest.len() {
+            longest = w.clone();
+        }
+    }
+    if count == 0 {
+        return "nothing".to_string();
+    }
+    return format!("{} words, longest is {}", count, longest);
+}
+
+fn main() {
+}
+>>> tests
+fn v(w: &[&str]) -> Vec<String> { w.iter().map(|s| s.to_string()).collect() }
+#[test] fn counts_and_finds() { assert_eq!(summary(&v(&["a", "abc", "", "xyz"])), "3 words, longest is abc"); }
+#[test] fn nothing_at_all() { assert_eq!(summary(&v(&[])), "nothing"); assert_eq!(summary(&v(&["", ""])), "nothing"); }
+#[test] fn no_clones_and_a_slice() { let own = include_str!(file!()).split("#[cfg(test)]").next().unwrap(); assert!(!own.contains("clone"), "there is still a clone"); assert!(!own.contains("&Vec"), "it still takes a &Vec"); assert!(!own.contains("0..words.len()"), "it still loops over positions"); }
+>>> hints
+- `let mut longest = "";` can be a view into `words`.
+- `w.is_empty()`, `count += 1`
+- For ties: `max_by_key` returns the *last* of equal items, so a plain loop with `>` may be the clearest.
+>>> solution
+fn summary(words: &[String]) -> String {
+    let mut longest = "";
+    let mut count = 0;
+    for word in words.iter().filter(|w| !w.is_empty()) {
+        count += 1;
+        if word.len() > longest.len() {
+            longest = word;
+        }
+    }
+    if count == 0 {
+        "nothing".to_string()
+    } else {
+        format!("{count} words, longest is {longest}")
+    }
+}
+
+fn main() {
+}
+>>> why
+There is still a loop, and that's fine. It does two things in one pass and reads easily. Idiomatic doesn't mean "as many iterators as possible".
+
+=== cr-7 | Measure first
+goal: Find out where the time goes before changing anything.
+--- say
+People are bad at guessing where programs spend their time, and people who write programs are no better. So the first rule of speed: **measure**. The second: measure in `--release`.
+--- code
+use std::hint::black_box;
+use std::time::Instant;
+
+fn main() {
+    let v: Vec<u64> = (0..100_000).collect();
+    let mut best = u128::MAX;
+    for _ in 0..20 {                                  // several times
+        let t = Instant::now();
+        let s: u64 = black_box(&v).iter().map(|x| x * 3).sum();
+        black_box(s);                                 // "yes, I need this"
+        best = best.min(t.elapsed().as_micros());
+    }
+    println!("measured: {}", best < u128::MAX);
+}
+--- say
+Why `black_box`? The optimiser removes work whose result nobody uses. Without it you may proudly measure an empty loop.
+
+Why several times? Your phone does other things too, and saves power. The **smallest** time is the one with the least disturbance.
+--- predict | measure
+?? Your benchmark says that a loop over a million items takes 0 nanoseconds. What is the likeliest explanation?
+* The compiler removed the loop, because nothing uses its result
+- The processor is very fast :: A million of anything takes time.
+- The clock is broken :: It rarely is.
+>>> why
+If a number is too good to be true, it's a number about something else.
+--- predict | measure
+?? 90 % of the time goes into `parse` and 5 % into `print`. You make `print` ten times as fast. How much faster is the whole program?
+* Less than 5 %
+- About ten times :: Only the part you touched gets faster.
+- About twice as fast :: `print` was only a twentieth of the whole.
+>>> why
+This is Amdahl's law. Work on the biggest piece, or don't work at all.
+--- say
+# Finding the biggest piece
+In the Bench, under **Tools**, *Profile* runs your program and shows which functions the time went into. Go through this list in order, because the early points bring the most:
+
+- Is it a better **algorithm** you need?
+- Does it do something **unnecessary**, or the same thing twice?
+- Does it **allocate** in an inner loop?
+- Only then: the fine details.
+--- task | measure | A stopwatch
+Write `fastest`, which calls `f` `n` times and returns the shortest duration. Use `black_box` on the result, so that nothing gets removed.
+>>> code
+use std::hint::black_box;
+use std::time::{Duration, Instant};
+
+fn fastest<T>(n: u32, mut f: impl FnMut() -> T) -> Duration {
+    Duration::ZERO
+}
+
+fn main() {
+    let t = fastest(10, || (0..1000u64).sum::<u64>());
+    println!("{t:?}");
+}
+>>> tests
+use std::cell::Cell;
+#[test] fn calls_it_n_times() { let c = Cell::new(0); fastest(5, || c.set(c.get() + 1)); assert_eq!(c.get(), 5); }
+#[test] fn takes_the_shortest() { let c = Cell::new(0); let t = fastest(3, || { c.set(c.get() + 1); if c.get() != 2 { std::thread::sleep(Duration::from_millis(40)); } else { std::thread::sleep(Duration::from_millis(5)); } }); assert!(t >= Duration::from_millis(5) && t < Duration::from_millis(38), "{t:?}"); }
+>>> hints
+- `(0..n).map(|_| { … t.elapsed() }).min()` gives an `Option<Duration>`.
+- For `n == 0`, `.unwrap_or_default()` is a decent answer.
+>>> solution
+use std::hint::black_box;
+use std::time::{Duration, Instant};
+
+fn fastest<T>(n: u32, mut f: impl FnMut() -> T) -> Duration {
+    (0..n)
+        .map(|_| {
+            let t = Instant::now();
+            black_box(f());
+            t.elapsed()
+        })
+        .min()
+        .unwrap_or_default()
+}
+
+fn main() {
+    let t = fastest(10, || (0..1000u64).sum::<u64>());
+    println!("{t:?}");
+}
+
+=== cr-8 | Making it fast
+goal: Know the few things that make most Rust programs faster.
+--- say
+A processor adds two numbers in less than a nanosecond. Fetching something from main memory takes about a hundred. So most of speed is a question of **where the data lies**, and of not asking for memory again and again.
+--- say
+**Allocate less.** Keep a buffer and `clear()` it instead of making a new one in each round. If you know the size, `Vec::with_capacity(n)`. Use `&str` instead of `String` where a view will do.
+
+**Keep it together.** A `Vec` of structs is read straight through, and the processor guesses ahead. A linked list sends it across the whole memory for each item.
+
+**Avoid doing it twice.** Hash once: `entry` instead of `contains_key` followed by `insert`.
+--- predict | perf
+?? Summing 10 million numbers from a `Vec` and from a `LinkedList`. Which is faster, and why?
+* The `Vec`, since its items lie side by side
+- About the same, both look at every item once :: The number of steps is equal, the cost of each isn't. It is often a factor of ten and more.
+- The list, since it needs no large block :: Reading is what counts here.
+>>> why
+"Big O" counts steps. The machine counts journeys to memory.
+--- code
+use std::fmt::Write;
+
+fn main() {
+    // one String for all lines, instead of a new one for each
+    let mut line = String::new();
+    let mut total = 0;
+    for n in 0..1000 {
+        line.clear();                          // keeps its memory
+        write!(line, "{n},{}", n * n).unwrap();
+        total += line.len();
+    }
+    println!("{total}");
+}
+--- predict | perf
+?? In a hot loop, `v[i]` checks each time whether `i` is in range. What is the best way to get rid of that check?
+* Use an iterator: `for x in &v`
+- `unsafe { v.get_unchecked(i) }` :: Almost never necessary, and one mistake is undefined behaviour.
+- A smaller `v` :: Each access would still be checked.
+>>> why
+An iterator can't run past the end, so there's nothing to check. The safe way is also the fast one, and that is often so in Rust.
+--- task | perf | Ten times as fast
+The function is right, but it does far too much work. It should return the most common word, and on a tie the one that comes first in the alphabet. The last test has 40,000 words and little patience.
+>>> code
+fn most_common(text: &str) -> Option<String> {
+    let words: Vec<String> = text.split_whitespace().map(|w| w.to_lowercase()).collect();
+    let mut best: Option<(usize, String)> = None;
+    for w in &words {
+        let n = words.iter().filter(|x| *x == w).count();
+        let better = match &best {
+            None => true,
+            Some((m, b)) => n > *m || (n == *m && w < b),
+        };
+        if better {
+            best = Some((n, w.clone()));
+        }
+    }
+    best.map(|(_, w)| w)
+}
+
+fn main() {
+    println!("{:?}", most_common("the cap and the stem"));
+}
+>>> tests
+#[test] fn finds_it() { assert_eq!(most_common("the cap and The stem").as_deref(), Some("the")); }
+#[test] fn ties_by_alphabet() { assert_eq!(most_common("b a b a c").as_deref(), Some("a")); }
+#[test] fn nothing() { assert_eq!(most_common("  "), None); }
+#[test] fn forty_thousand_words() { let text: String = (0..40_000u32).map(|i| format!("w{} ", i.wrapping_mul(7919) % 9973)).collect(); let t = std::time::Instant::now(); assert!(most_common(&text).is_some()); assert!(t.elapsed().as_millis() < 700, "too slow: {} ms", t.elapsed().as_millis()); }
+>>> hints
+- For each word it walks through all words. What structure counts in a single pass?
+- Then `max_by`: compare the counts first, and on a tie the words *the other way round*.
+>>> solution
+use std::cmp::Reverse;
+use std::collections::HashMap;
+
+fn most_common(text: &str) -> Option<String> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for word in text.split_whitespace() {
+        *counts.entry(word.to_lowercase()).or_default() += 1;
+    }
+    counts
+        .into_iter()
+        .max_by_key(|(word, n)| (*n, Reverse(word.clone())))
+        .map(|(word, _)| word)
+}
+
+fn main() {
+    println!("{:?}", most_common("the cap and the stem"));
+}
+>>> why
+From 1.6 billion comparisons down to 40,000 lookups. Then notice the `clone` in `max_by_key`. Is it worth removing? Measure first. That is the whole craft in one question.

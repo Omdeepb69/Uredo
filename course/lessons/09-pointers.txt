@@ -1,0 +1,621 @@
+=== pt-1 | Box
+goal: Put a value on the heap, and build types that contain themselves.
+--- say
+`Box<T>` is the simplest pointer that owns something: the value lives on the heap, and the box on the stack holds its address. When the box is dropped, so is the value. One owner, as always.
+--- lens
+???
+fn main() {
+    let a = Box::new(41);
+    let b = a;
+    let n = *b + 1;
+    println!("{n}");
+}
+--- say
+You need it for three things:
+
+- a type that **contains itself**, like a tree
+- a `dyn Trait`, whose size isn't known
+- a very large value that you want to move cheaply
+--- verdict | box
+enum Tree {
+    Leaf(i32),
+    Node(Tree, Tree),
+}
+= E0072
+>>> why
+How large is a `Tree`? As large as two trees, each of which is as large as two trees… There is no answer. A `Box` ends the chain, because an address is always 8 bytes, whatever is behind it.
+--- code
+enum Tree {
+    Leaf(i32),
+    Node(Box<Tree>, Box<Tree>),
+}
+
+fn sum(t: &Tree) -> i32 {
+    match t {
+        Tree::Leaf(n) => *n,
+        Tree::Node(l, r) => sum(l) + sum(r),
+    }
+}
+
+fn main() {
+    let t = Tree::Node(
+        Box::new(Tree::Leaf(1)),
+        Box::new(Tree::Node(Box::new(Tree::Leaf(2)), Box::new(Tree::Leaf(3)))),
+    );
+    println!("{}", sum(&t));
+}
+--- predict | box
+?? A tree like that goes out of scope. What do you have to do to free all its nodes?
+* Nothing
+- Walk through it and free each node :: The owner's end takes care of everything it owns, and of what that owns in turn.
+- Drop the leaves first, then the root :: The order is taken care of too.
+>>> why
+Each node owns its children, so ownership forms a tree as well, and dropping the root drops everything below it.
+--- say
+Don't use a `Box` just because something "is big" or "belongs on the heap". A `Vec` and a `String` are there already. `Box<Vec<T>>` only adds a detour.
+--- task | box | A search tree
+Complete the tree: smaller values go left, larger ones right, and equal ones aren't added again. `insert` says whether the value was new.
+>>> code
+#[derive(Default)]
+struct Node {
+    value: i32,
+    left: Option<Box<Node>>,
+    right: Option<Box<Node>>,
+}
+
+#[derive(Default)]
+struct Set {
+    root: Option<Box<Node>>,
+}
+
+impl Set {
+    fn insert(&mut self, value: i32) -> bool {
+        false
+    }
+    fn contains(&self, value: i32) -> bool {
+        false
+    }
+}
+
+fn main() {
+}
+>>> tests
+fn set(v: &[i32]) -> Set { let mut s = Set::default(); for x in v { s.insert(*x); } s }
+#[test] fn finds_what_was_added() { let s = set(&[5, 2, 8, 6]); for x in [5, 2, 8, 6] { assert!(s.contains(x), "{x} is missing"); } }
+#[test] fn does_not_find_the_rest() { let s = set(&[5, 2]); assert!(!s.contains(3)); assert!(!Set::default().contains(0)); }
+#[test] fn says_if_it_was_new() { let mut s = Set::default(); assert!(s.insert(1)); assert!(!s.insert(1)); }
+#[test] fn smaller_goes_left() { let s = set(&[5, 2]); assert_eq!(s.root.unwrap().left.unwrap().value, 2); }
+>>> hints
+- `contains` is a loop with a moving reference: `let mut at = &self.root;` and `while let Some(node) = at { … at = &node.left; }`
+- `insert` works the same way, with `let mut at = &mut self.root;`. When the loop ends, `at` is the empty place where the new node belongs.
+- At the end: `*at = Some(Box::new(Node { value, left: None, right: None }));`
+>>> solution
+#[derive(Default)]
+struct Node {
+    value: i32,
+    left: Option<Box<Node>>,
+    right: Option<Box<Node>>,
+}
+
+#[derive(Default)]
+struct Set {
+    root: Option<Box<Node>>,
+}
+
+impl Set {
+    fn insert(&mut self, value: i32) -> bool {
+        let mut at = &mut self.root;
+        while let Some(node) = at {
+            if value == node.value {
+                return false;
+            }
+            at = if value < node.value { &mut node.left } else { &mut node.right };
+        }
+        *at = Some(Box::new(Node { value, left: None, right: None }));
+        true
+    }
+    fn contains(&self, value: i32) -> bool {
+        let mut at = &self.root;
+        while let Some(node) = at {
+            if value == node.value {
+                return true;
+            }
+            at = if value < node.value { &node.left } else { &node.right };
+        }
+        false
+    }
+}
+
+fn main() {
+}
+>>> why
+`at` is a reference to a *place*: the slot where a node is or could be. Thinking in places instead of nodes makes the special case "the tree is empty" disappear.
+
+=== pt-2 | Rc
+goal: Let several parts of a program own the same value.
+--- say
+Sometimes there is no single owner. Two documents use the same font, and it should stay until the last of them is closed. `Rc<T>` counts its owners. Cloning an `Rc` copies the *address* and adds one to the count. Dropping one subtracts one, and at zero the value goes.
+--- lens
+Watch the count on the heap.
+???
+use std::rc::Rc;
+
+fn main() {
+    let font = Rc::new(String::from("Recursive"));
+    let a = Rc::clone(&font);
+    {
+        let b = Rc::clone(&font);
+        println!("{}", b.len());
+    }
+    println!("{} owners of {a}", Rc::strong_count(&font));
+}
+--- predict | rc
+use std::rc::Rc;
+
+fn main() {
+    let a = Rc::new(5);
+    let b = a.clone();
+    let c = Rc::new(5);
+    println!("{} {} {}", Rc::strong_count(&a), Rc::ptr_eq(&a, &b), Rc::ptr_eq(&a, &c));
+}
+?? What does this print?
+* 2 true false
+- 3 true true :: `c` is equal in value, but lives in a different place.
+- 1 false false :: Cloning an `Rc` doesn't copy the value. It adds an owner.
+>>> why
+`Rc::clone(&a)` and `a.clone()` are the same thing. Many people write the first, to show that it's cheap.
+--- verdict | rc
+use std::rc::Rc;
+
+fn main() {
+    let list = Rc::new(vec![1, 2]);
+    list.push(3);
+}
+= E0596
+>>> why
+Shared means read-only. It is the old rule: many readers *or* one writer. While there could be other owners, nobody gets to write. The next lesson shows the way around it.
+--- predict | rc
+?? A tree of folders, where each folder contains its subfolders. Do you need `Rc`?
+* No, each folder owns its children
+- Yes, since it's a tree :: Trees have a single owner for each node. That's what makes them trees.
+- Yes, because they're on the heap :: `Vec` and `Box` do that as well.
+>>> why
+`Rc` is for when you honestly can't say who should be last. If you can say it, a single owner is simpler and faster.
+--- task | rc | Shared tail
+A classic: lists that share their ends. `prepend` puts a value in front of an existing list *without copying it*, and several lists may continue with the same tail.
+>>> code
+use std::rc::Rc;
+
+struct Node {
+    value: i32,
+    next: List,
+}
+
+#[derive(Clone)]
+struct List(Option<Rc<Node>>);
+
+impl List {
+    fn empty() -> Self {
+        List(None)
+    }
+    fn prepend(&self, value: i32) -> List {
+        List::empty()
+    }
+    fn to_vec(&self) -> Vec<i32> {
+        Vec::new()
+    }
+}
+
+fn main() {
+    let tail = List::empty().prepend(3).prepend(2);
+    println!("{:?} {:?}", tail.prepend(1).to_vec(), tail.prepend(9).to_vec());
+}
+>>> tests
+#[test] fn builds_a_list() { assert_eq!(List::empty().prepend(3).prepend(2).to_vec(), [2, 3]); }
+#[test] fn two_lists_one_tail() { let t = List::empty().prepend(3); let a = t.prepend(1); let b = t.prepend(9); assert_eq!(a.to_vec(), [1, 3]); assert_eq!(b.to_vec(), [9, 3]); assert_eq!(t.to_vec(), [3]); }
+#[test] fn nothing_is_copied() { let t = List::empty().prepend(3); let a = t.prepend(1); assert!(Rc::ptr_eq(t.0.as_ref().unwrap(), a.0.as_ref().unwrap().next.0.as_ref().unwrap())); }
+>>> hints
+- `self.clone()` is cheap: it only adds one to a count.
+- `prepend` is a single line: a new `Node` whose `next` is a clone of `self`.
+- For `to_vec`: `let mut at = self;` and `while let Some(node) = &at.0 { … at = &node.next; }`
+>>> solution
+use std::rc::Rc;
+
+struct Node {
+    value: i32,
+    next: List,
+}
+
+#[derive(Clone)]
+struct List(Option<Rc<Node>>);
+
+impl List {
+    fn empty() -> Self {
+        List(None)
+    }
+    fn prepend(&self, value: i32) -> List {
+        List(Some(Rc::new(Node { value, next: self.clone() })))
+    }
+    fn to_vec(&self) -> Vec<i32> {
+        let mut out = Vec::new();
+        let mut at = self;
+        while let Some(node) = &at.0 {
+            out.push(node.value);
+            at = &node.next;
+        }
+        out
+    }
+}
+
+fn main() {
+    let tail = List::empty().prepend(3).prepend(2);
+    println!("{:?} {:?}", tail.prepend(1).to_vec(), tail.prepend(9).to_vec());
+}
+>>> why
+Because nothing in it ever changes, sharing is perfectly safe. Undo histories and functional languages are built on exactly this structure.
+
+=== pt-3 | Changing what is shared
+goal: Move the borrow check to run time, when you have to.
+--- say
+The compiler is careful. It rejects a few programs that would have been fine, because it can't *prove* them. For those cases there are types that let you change something through a shared reference. This is called **interior mutability**.
+
+- `Cell<T>` swaps whole values. It's for small `Copy` things such as counters.
+- `RefCell<T>` lends out references, but checks the rule **while the program runs**.
+--- code
+use std::cell::{Cell, RefCell};
+
+struct Page {
+    text: String,
+    views: Cell<u32>,
+    notes: RefCell<Vec<String>>,
+}
+
+impl Page {
+    fn view(&self) -> &str {                       // only &self!
+        self.views.set(self.views.get() + 1);
+        &self.text
+    }
+    fn note(&self, s: &str) {
+        self.notes.borrow_mut().push(s.to_string());
+    }
+}
+
+fn main() {
+    let p = Page { text: "rust".into(), views: Cell::new(0), notes: RefCell::new(vec![]) };
+    p.view();
+    p.view();
+    p.note("good");
+    println!("{} views, {:?}", p.views.get(), p.notes.borrow());
+}
+--- say
+The rule hasn't gone away. `borrow()` counts readers, and `borrow_mut()` insists on being alone. Break the rule, and the program panics at that spot instead of failing to compile.
+--- predict | refcell | panics
+use std::cell::RefCell;
+
+fn main() {
+    let v = RefCell::new(vec![1, 2, 3]);
+    let first = v.borrow();
+    v.borrow_mut().push(4);
+    println!("{}", first[0]);
+}
+?? This compiles. What happens when it runs?
+* It panics at `borrow_mut`
+- It prints 1 :: `first` is still a live reader, so there can be no writer.
+- It waits until `first` is gone :: That's what a lock does, between threads. A `RefCell` never waits.
+>>> why
+It's the program from "Many readers or one writer" once more. The same mistake, only found later. That is the price of a `RefCell`, so keep its borrows as short as you can.
+--- say
+`Rc<RefCell<T>>` is the well-known pair: several owners, and all can change it. It works, and it is also a warning sign. If it's all over your program, the design is probably missing an owner. Often a plain `Vec` of things that refer to each other **by index** is simpler, faster, and accepted at once.
+--- predict | refcell
+?? A struct has a method `&self` that looks up a result and wants to remember it for next time. The caller shouldn't have to know. What fits?
+* A `RefCell` around the cache
+- Change the method to `&mut self` :: Then callers need exclusive access merely to *ask*.
+- `unsafe` :: There is a safe tool for precisely this.
+>>> why
+From the outside, nothing changes. The cache is a private detail, and that is the best use of interior mutability.
+--- task | refcell | A memory
+`Memo` wraps a slow function. `get` returns the function's result, but calls the function only once for each input.
+>>> code
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+struct Memo<F: Fn(u64) -> u64> {
+    f: F,
+    seen: RefCell<HashMap<u64, u64>>,
+}
+
+impl<F: Fn(u64) -> u64> Memo<F> {
+    fn new(f: F) -> Self {
+        Memo { f, seen: RefCell::new(HashMap::new()) }
+    }
+    fn get(&self, n: u64) -> u64 {
+        (self.f)(n)
+    }
+}
+
+fn main() {
+    let m = Memo::new(|n| { println!("working on {n}"); n * n });
+    println!("{} {}", m.get(4), m.get(4));
+}
+>>> tests
+use std::cell::Cell;
+#[test] fn right_answers() { let m = Memo::new(|n| n + 1); assert_eq!((m.get(1), m.get(2), m.get(1)), (2, 3, 2)); }
+#[test] fn works_only_once() { let calls = Cell::new(0); let m = Memo::new(|n| { calls.set(calls.get() + 1); n }); m.get(7); m.get(7); m.get(8); assert_eq!(calls.get(), 2); }
+>>> hints
+- Look first: `if let Some(r) = self.seen.borrow().get(&n) { return *r; }`
+- Call the function while **no** borrow is open. It might use the same `Memo` again.
+>>> solution
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+struct Memo<F: Fn(u64) -> u64> {
+    f: F,
+    seen: RefCell<HashMap<u64, u64>>,
+}
+
+impl<F: Fn(u64) -> u64> Memo<F> {
+    fn new(f: F) -> Self {
+        Memo { f, seen: RefCell::new(HashMap::new()) }
+    }
+    fn get(&self, n: u64) -> u64 {
+        if let Some(r) = self.seen.borrow().get(&n) {
+            return *r;
+        }
+        let r = (self.f)(n);
+        self.seen.borrow_mut().insert(n, r);
+        r
+    }
+}
+
+fn main() {
+    let m = Memo::new(|n| { println!("working on {n}"); n * n });
+    println!("{} {}", m.get(4), m.get(4));
+}
+
+=== pt-4 | Going round in circles
+goal: Recognise a leak made of Rcs, and break it.
+--- say
+Counting owners has one weakness. If A owns B and B owns A, each keeps the other alive, and nobody ever reaches zero. The memory **leaks**. It isn't dangerous, since nothing points at freed memory, but it is never given back.
+--- predict | weak
+use std::cell::RefCell;
+use std::rc::Rc;
+
+struct Person {
+    name: String,
+    friend: RefCell<Option<Rc<Person>>>,
+}
+impl Drop for Person {
+    fn drop(&mut self) { println!("bye {}", self.name); }
+}
+
+fn main() {
+    let a = Rc::new(Person { name: "Ann".into(), friend: RefCell::new(None) });
+    let b = Rc::new(Person { name: "Ben".into(), friend: RefCell::new(Some(a.clone())) });
+    *a.friend.borrow_mut() = Some(b.clone());
+    println!("end");
+}
+?? `Drop` runs when a value goes away. What does this print?
+* end
+- end ⏎ bye Ben ⏎ bye Ann :: At the end of `main` each count falls from 2 to 1, not to 0.
+- end ⏎ bye Ann :: Ann is still owned by Ben's `friend`.
+>>> why
+Neither of them says goodbye. They keep holding on to each other for as long as the program runs.
+--- say
+`Weak<T>` is the cure: it knows the way to a value but doesn't count as an owner. Since the value may be gone, you have to ask: `upgrade()` gives an `Option<Rc<T>>`.
+
+Decide which direction *owns*. Parents own their children, and children know their parent only weakly.
+--- code
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
+
+struct Folder {
+    name: String,
+    parent: RefCell<Weak<Folder>>,
+    children: RefCell<Vec<Rc<Folder>>>,
+}
+
+fn folder(name: &str) -> Rc<Folder> {
+    Rc::new(Folder { name: name.into(), parent: RefCell::new(Weak::new()), children: RefCell::new(vec![]) })
+}
+
+fn add(parent: &Rc<Folder>, child: Rc<Folder>) {
+    *child.parent.borrow_mut() = Rc::downgrade(parent);
+    parent.children.borrow_mut().push(child);
+}
+
+fn main() {
+    let root = folder("home");
+    let docs = folder("docs");
+    add(&root, docs.clone());
+    println!("{} contains {}", root.name, root.children.borrow()[0].name);
+    println!("{} is in {}", docs.name, docs.parent.borrow().upgrade().unwrap().name);
+    drop(root);
+    println!("{}", docs.parent.borrow().upgrade().is_none());
+}
+--- predict | weak
+?? What does `upgrade()` return when the value has already been dropped?
+* `None`
+- It panics :: You are given the chance to notice.
+- An address of freed memory :: That would be a dangling pointer, and safe Rust has none.
+>>> why
+While you hold the `Rc` that `upgrade` returned, the value can't vanish. You're an owner for that moment.
+--- say
+# The easier way
+Before you build a net of `Rc`, `RefCell` and `Weak`, consider this: put all the nodes in one `Vec`, and let them refer to each other by position. One owner, no counts, no cycles that leak, and the processor likes it better too.
+--- task | weak | A graph without pointers
+Each city is a number, and `roads[a]` lists where you can go from `a`. Return how many roads the shortest way from `from` to `to` has, or `None` if you can't get there. Roads may well go round in circles.
+>>> code
+struct Map {
+    roads: Vec<Vec<usize>>,
+}
+
+impl Map {
+    fn distance(&self, from: usize, to: usize) -> Option<u32> {
+        None
+    }
+}
+
+fn main() {
+    let m = Map { roads: vec![vec![1], vec![2], vec![0]] };
+    println!("{:?}", m.distance(0, 2));
+}
+>>> tests
+fn m() -> Map { Map { roads: vec![vec![1, 2], vec![3], vec![0, 4], vec![1], vec![3], vec![]] } }
+#[test] fn to_itself() { assert_eq!(m().distance(2, 2), Some(0)); }
+#[test] fn one_step() { assert_eq!(m().distance(0, 2), Some(1)); }
+#[test] fn the_shortest_way() { assert_eq!(m().distance(2, 3), Some(2)); assert_eq!(m().distance(0, 4), Some(2)); }
+#[test] fn no_way() { assert_eq!(m().distance(0, 5), None); assert_eq!(m().distance(5, 0), None); }
+>>> hints
+- Search in rings: first everything one step away, then everything two steps away. A `VecDeque` as a queue does exactly that.
+- Keep `let mut dist = vec![None; self.roads.len()];`. A city whose distance is known needn't be queued again, so circles can't trap you.
+>>> solution
+use std::collections::VecDeque;
+
+struct Map {
+    roads: Vec<Vec<usize>>,
+}
+
+impl Map {
+    fn distance(&self, from: usize, to: usize) -> Option<u32> {
+        let mut dist = vec![None; self.roads.len()];
+        dist[from] = Some(0);
+        let mut queue = VecDeque::from([from]);
+        while let Some(city) = queue.pop_front() {
+            let here = dist[city]?;
+            if city == to {
+                return Some(here);
+            }
+            for &next in &self.roads[city] {
+                if dist[next].is_none() {
+                    dist[next] = Some(here + 1);
+                    queue.push_back(next);
+                }
+            }
+        }
+        None
+    }
+}
+
+fn main() {
+    let m = Map { roads: vec![vec![1], vec![2], vec![0]] };
+    println!("{:?}", m.distance(0, 2));
+}
+>>> why
+The cities point at each other in circles, and the borrow checker had nothing to say. Indices are references that the compiler doesn't track, so take care when you remove things.
+
+=== pt-5 | Leaving things tidy
+goal: Use Drop so that clean-up can't be forgotten.
+--- say
+Memory isn't the only thing that must be given back. Files get closed, locks released, connections ended. In Rust, the *value* does it: whoever owns it holds the resource, and when the owner goes, `Drop` cleans up. No `finally`, no `close()` to forget, and it even works when a function leaves early through `?`.
+--- code
+struct Timer { what: &'static str }
+
+impl Drop for Timer {
+    fn drop(&mut self) {
+        println!("finished {}", self.what);
+    }
+}
+
+fn work(fail: bool) -> Result<(), String> {
+    let _t = Timer { what: "work" };
+    if fail { return Err("broke off".into()); }
+    println!("working");
+    Ok(())
+}
+
+fn main() {
+    println!("{:?}", work(false));
+    println!("{:?}", work(true));
+}
+--- predict | raii
+struct Say(&'static str);
+impl Drop for Say {
+    fn drop(&mut self) { print!("{} ", self.0); }
+}
+
+fn main() {
+    let _a = Say("a");
+    let _ = Say("b");
+    let _c = Say("c");
+    print!("end ");
+}
+?? Look closely at the names. What does this print?
+* b end c a
+- end c b a :: `_` isn't a variable. Nobody owns `b`, so it's dropped at once.
+- a b c end :: Values are dropped at the end of the scope, the last one first.
+>>> why
+`_a` is a real variable that you promise not to use. `_` keeps nothing at all. With a lock, that small difference can cost you an evening.
+--- verdict | raii
+struct File;
+impl Drop for File {
+    fn drop(&mut self) {}
+}
+
+fn main() {
+    let f = File;
+    f.drop();
+}
+= E0040
+>>> why
+If you could call it yourself, it would run a second time at the end of the scope. Write `drop(f)` instead. That function simply takes ownership and does nothing, and the rest follows by itself.
+--- say
+A value that exists only to clean up is called a **guard**. The standard library is full of them: a `MutexGuard` releases its lock, and a `Ref` from a `RefCell` gives back its borrow.
+--- task | raii | All or nothing
+Changes to an account should be undone unless they are confirmed. `Draft::new` remembers the old value. If the `Draft` is dropped without `commit()`, the old value comes back.
+>>> code
+struct Draft<'a> {
+    target: &'a mut i64,
+}
+
+impl<'a> Draft<'a> {
+    fn new(target: &'a mut i64) -> Self {
+        Draft { target }
+    }
+    fn add(&mut self, n: i64) {
+        *self.target += n;
+    }
+    fn commit(self) {
+    }
+}
+
+fn main() {
+}
+>>> tests
+#[test] fn committed_changes_stay() { let mut n = 10; let mut d = Draft::new(&mut n); d.add(5); d.commit(); assert_eq!(n, 15); }
+#[test] fn forgotten_changes_go() { let mut n = 10; { let mut d = Draft::new(&mut n); d.add(5); d.add(1); } assert_eq!(n, 10); }
+#[test] fn leaving_early_undoes_it() { fn f(n: &mut i64) -> Option<()> { let mut d = Draft::new(n); d.add(9); None?; d.commit(); Some(()) } let mut n = 1; f(&mut n); assert_eq!(n, 1); }
+>>> hints
+- Two more fields: the old value, and whether it was committed.
+- `commit` takes `self`, so `drop` runs as soon as it ends. Set the flag before that, which needs `mut self`.
+>>> solution
+struct Draft<'a> {
+    target: &'a mut i64,
+    old: i64,
+    done: bool,
+}
+
+impl<'a> Draft<'a> {
+    fn new(target: &'a mut i64) -> Self {
+        let old = *target;
+        Draft { target, old, done: false }
+    }
+    fn add(&mut self, n: i64) {
+        *self.target += n;
+    }
+    fn commit(mut self) {
+        self.done = true;
+    }
+}
+
+impl Drop for Draft<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            *self.target = self.old;
+        }
+    }
+}
+
+fn main() {
+}
+>>> why
+Database transactions work this way in Rust. The safe outcome is what happens when nobody does anything, and that's a good principle well beyond Rust.

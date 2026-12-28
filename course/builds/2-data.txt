@@ -1,0 +1,567 @@
+=== json | A JSON reader
+able: write a complete parser with exact error positions, by recursive descent
+needs: pt
+--- brief
+JSON is everywhere, and its entire grammar fits on a business card. So it's the best place to learn how **parsers** work: the technique you use here also reads programming languages.
+
+```{ "name": "morel", "caps": [1, 2.5, null], "edible": true }```
+
+The method is called *recursive descent*. For each kind of thing there's a function which reads exactly that thing and leaves the reader right behind it. A list contains values, and a value may be a list, so the functions call each other, just as the data nests.
+--- think
+- Which types does a JSON value need? Which of them contain themselves?
+- When something is wrong, what does a person want to know? How do you keep track of the position?
+- A malicious file consists of a million `[`. What happens to your recursion?
+--- task | enum | Values without nesting
+Begin with everything that can't contain anything: `null`, `true`, `false`, numbers, and strings without escapes. White space around a value is allowed. An error states the byte position where it went wrong.
+
+For numbers it's enough to collect the characters `+-.eE0-9` and hand them to `parse::<f64>()`.
+>>> code
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, PartialEq)]
+enum Json {
+    Null,
+    Bool(bool),
+    Number(f64),
+    String(String),
+    List(Vec<Json>),
+    Object(BTreeMap<String, Json>),
+}
+
+#[derive(Debug, PartialEq)]
+struct Error {
+    at: usize,
+    what: &'static str,
+}
+
+struct Reader<'a> {
+    text: &'a str,
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn rest(&self) -> &'a str {
+        &self.text[self.at..]
+    }
+    fn fail<T>(&self, what: &'static str) -> Result<T, Error> {
+        Err(Error { at: self.at, what })
+    }
+    fn value(&mut self) -> Result<Json, Error> {
+        todo!()
+    }
+}
+
+/// Reads exactly one value. Anything after it is an error.
+fn parse(text: &str) -> Result<Json, Error> {
+    let mut r = Reader { text, at: 0 };
+    r.value()
+}
+
+fn main() {
+    println!("{:?}", parse(" 12.5 "));
+}
+>>> tests
+#[test] fn words() { assert_eq!(parse("null"), Ok(Json::Null)); assert_eq!(parse(" true "), Ok(Json::Bool(true))); assert_eq!(parse("\n\tfalse"), Ok(Json::Bool(false))); }
+#[test] fn numbers() { assert_eq!(parse("-12.5e1"), Ok(Json::Number(-125.0))); assert_eq!(parse("0"), Ok(Json::Number(0.0))); }
+#[test] fn strings() { assert_eq!(parse("\"né 🍄\""), Ok(Json::String("né 🍄".into()))); assert_eq!(parse("\"\""), Ok(Json::String("".into()))); }
+#[test] fn says_where() { assert_eq!(parse("  nope").unwrap_err().at, 2); assert_eq!(parse("true false").unwrap_err().at, 5); assert!(parse("").is_err()); assert!(parse("\"abc").is_err()); assert!(parse("1.2.3").is_err()); }
+>>> hints
+- `fn space(&mut self)`: moves over space, tab and line breaks. Call it before a value, and before testing that nothing follows.
+- `fn eat(&mut self, s: &str) -> bool`: if `rest()` starts with `s`, move past it and return true. With it, `null` is one line.
+- `match self.rest().chars().next()` decides which kind of value begins.
+>>> solution
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, PartialEq)]
+enum Json {
+    Null,
+    Bool(bool),
+    Number(f64),
+    String(String),
+    List(Vec<Json>),
+    Object(BTreeMap<String, Json>),
+}
+
+#[derive(Debug, PartialEq)]
+struct Error {
+    at: usize,
+    what: &'static str,
+}
+
+struct Reader<'a> {
+    text: &'a str,
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn rest(&self) -> &'a str {
+        &self.text[self.at..]
+    }
+    fn fail<T>(&self, what: &'static str) -> Result<T, Error> {
+        Err(Error { at: self.at, what })
+    }
+    fn space(&mut self) {
+        let rest = self.rest();
+        self.at += rest.len() - rest.trim_start_matches([' ', '\t', '\n', '\r']).len();
+    }
+    fn eat(&mut self, s: &str) -> bool {
+        let yes = self.rest().starts_with(s);
+        if yes {
+            self.at += s.len();
+        }
+        yes
+    }
+    fn value(&mut self) -> Result<Json, Error> {
+        self.space();
+        match self.rest().chars().next() {
+            None => self.fail("a value was expected, but the text ends"),
+            Some('"') => Ok(Json::String(self.string()?)),
+            Some('-' | '0'..='9') => self.number(),
+            _ if self.eat("null") => Ok(Json::Null),
+            _ if self.eat("true") => Ok(Json::Bool(true)),
+            _ if self.eat("false") => Ok(Json::Bool(false)),
+            _ => self.fail("this is not a value"),
+        }
+    }
+    fn number(&mut self) -> Result<Json, Error> {
+        let rest = self.rest();
+        let len = rest.find(|c| !matches!(c, '+' | '-' | '.' | 'e' | 'E' | '0'..='9')).unwrap_or(rest.len());
+        match rest[..len].parse() {
+            Ok(n) => {
+                self.at += len;
+                Ok(Json::Number(n))
+            }
+            Err(_) => self.fail("this is not a number"),
+        }
+    }
+    fn string(&mut self) -> Result<String, Error> {
+        self.at += 1;
+        match self.rest().find('"') {
+            Some(len) => {
+                let s = self.rest()[..len].to_string();
+                self.at += len + 1;
+                Ok(s)
+            }
+            None => self.fail("the closing quote is missing"),
+        }
+    }
+}
+
+/// Reads exactly one value. Anything after it is an error.
+fn parse(text: &str) -> Result<Json, Error> {
+    let mut r = Reader { text, at: 0 };
+    let v = r.value()?;
+    r.space();
+    if r.rest().is_empty() { Ok(v) } else { r.fail("something follows after the value") }
+}
+
+fn main() {
+    println!("{:?}", parse(" 12.5 "));
+}
+--- task | box | Lists and objects
+Now it gets recursive. Lists and objects may be empty and may contain each other. A comma at the end isn't allowed. Nesting deeper than 100 is an error, so that nobody can crash you with `[[[[…`.
+
+Go on in the same code: `value` gets two more branches.
+>>> tests
+#[test] fn lists() { assert_eq!(parse("[]"), Ok(Json::List(vec![]))); assert_eq!(parse("[1, [2] ,3]"), Ok(Json::List(vec![Json::Number(1.0), Json::List(vec![Json::Number(2.0)]), Json::Number(3.0)]))); }
+#[test] fn objects() { let Ok(Json::Object(o)) = parse(r#" { "a" : 1, "b": {"c": null} , "d":[] } "#) else { panic!("not an object") }; assert_eq!(o.len(), 3); assert_eq!(o["a"], Json::Number(1.0)); assert_eq!(parse("{}"), Ok(Json::Object(BTreeMap::new()))); }
+#[test] fn mistakes() { for s in ["[1,]", "[1 2]", "[1", "{\"a\"}", "{\"a\":}", "{a:1}", "{\"a\":1,}", "[", "{", "]"] { assert!(parse(s).is_err(), "{s} was accepted"); } }
+#[test] fn the_right_place() { assert_eq!(parse("[1, 2, x]").unwrap_err().at, 7); }
+#[test] fn too_deep_is_an_error() { assert!(parse(&"[".repeat(500_000)).is_err()); assert!(parse(&format!("{}{}", "[".repeat(90), "]".repeat(90))).is_ok()); }
+>>> hints
+- A list: after `[`, is `]` next? Then it's empty. Otherwise loop: read a value, then `,` means go on, `]` means done, and anything else is an error.
+- Add a field `depth` to the `Reader`. Count up when entering and down when leaving.
+- Lists and objects follow the same pattern. Can one function take over the part they share?
+>>> edit
+    at: usize,⏎}⏎⏎impl<'a> Reader<'a> { ⇒     at: usize,⏎    depth: usize,⏎}⏎⏎impl<'a> Reader<'a> {
+Reader { text, at: 0 } ⇒ Reader { text, at: 0, depth: 0 }
+            _ if self.eat("null") ⇒             Some('[') => {⏎                let mut list = Vec::new();⏎                self.items(']', |r| Ok(list.push(r.value()?)))?;⏎                Ok(Json::List(list))⏎            }⏎            Some('{') => {⏎                let mut map = BTreeMap::new();⏎                self.items('}', |r| {⏎                    if !r.rest().starts_with('"') {⏎                        return r.fail("a name in quotes was expected");⏎                    }⏎                    let name = r.string()?;⏎                    r.space();⏎                    if !r.eat(":") {⏎                        return r.fail("a colon was expected");⏎                    }⏎                    map.insert(name, r.value()?);⏎                    Ok(())⏎                })?;⏎                Ok(Json::Object(map))⏎            }⏎            _ if self.eat("null")
+>>> more
+impl Reader<'_> {
+    /// Everything between two brackets, separated by commas.
+    fn items(&mut self, end: char, mut one: impl FnMut(&mut Self) -> Result<(), Error>) -> Result<(), Error> {
+        let end = end.to_string();
+        if self.depth == 100 {
+            return self.fail("this is nested too deeply");
+        }
+        self.depth += 1;
+        self.at += 1;
+        self.space();
+        if !self.eat(&end) {
+            loop {
+                self.space();
+                one(self)?;
+                self.space();
+                if self.eat(&end) {
+                    break;
+                }
+                if !self.eat(",") {
+                    return self.fail("a comma or a closing bracket was expected");
+                }
+            }
+        }
+        self.depth -= 1;
+        Ok(())
+    }
+}
+>>> why
+A stack overflow can't be caught in Rust: the program simply ends. Whoever reads data from outside must limit the depth. That is one line, and it's missing in surprisingly many parsers.
+--- task | string | Escapes, and writing
+Two things are left:
+
+- `string` understands `\"`, `\\`, `\/`, `\n`, `\t`, `\r`, `\b`, `\f` and `\u00e9` (exactly four hex digits)
+- `impl Display for Json` writes compact JSON without white space, so that `parse(&v.to_string())` gives `v` again
+>>> tests
+#[test] fn simple_escapes() { assert_eq!(parse(r#""a\"b\\c\/d\n\t""#), Ok(Json::String("a\"b\\c/d\n\t".into()))); }
+#[test] fn unicode() { assert_eq!(parse(r#""\u00e9\u83CC""#), Ok(Json::String("é菌".into()))); }
+#[test] fn bad_escapes() { for s in [r#""\x""#, r#""\u12""#, r#""\u12g4""#, r#""\"#, r#""\ud800""#] { assert!(parse(s).is_err(), "{s} was accepted"); } }
+#[test] fn writes() { assert_eq!(parse(r#" { "b" : [1, 2.5, null], "a":"x\ny" } "#).unwrap().to_string(), r#"{"a":"x\ny","b":[1,2.5,null]}"#); }
+#[test] fn there_and_back() { for s in [r#"["\u0001 \" \\ 🍄",-0.5,1e300,{"":{}}]"#, "[[],[[]],true]"] { let v = parse(s).unwrap(); assert_eq!(parse(&v.to_string()).unwrap(), v); } }
+>>> hints
+- `string` becomes a loop over the characters. At `\`, look at the next one.
+- `char::from_u32` returns `None` for halves of pairs such as `d800`. Let that be an error here.
+- When writing, `"`, `\` and everything below U+0020 must be escaped: `write!(f, "\\u{:04x}", c as u32)`.
+- `{}` for an `f64` writes `1` for `1.0`, which is just right.
+>>> edit
+use std::collections::BTreeMap; ⇒ use std::collections::BTreeMap;⏎use std::fmt::{self, Display, Write};
+        match self.rest().find('"') {⏎            Some(len) => {⏎                let s = self.rest()[..len].to_string();⏎                self.at += len + 1;⏎                Ok(s)⏎            }⏎            None => self.fail("the closing quote is missing"),⏎        } ⇒         let mut out = String::new();⏎        while let Some(c) = self.rest().chars().next() {⏎            self.at += c.len_utf8();⏎            match c {⏎                '"' => return Ok(out),⏎                '\\' => out.push(self.escape()?),⏎                c => out.push(c),⏎            }⏎        }⏎        self.fail("the closing quote is missing")
+>>> more
+impl Reader<'_> {
+    fn escape(&mut self) -> Result<char, Error> {
+        let simple = [("\"", '"'), ("\\", '\\'), ("/", '/'), ("n", '\n'), ("t", '\t'), ("r", '\r'), ("b", '\u{8}'), ("f", '\u{c}')];
+        for (name, c) in simple {
+            if self.eat(name) {
+                return Ok(c);
+            }
+        }
+        if !self.eat("u") {
+            return self.fail("this escape does not exist");
+        }
+        let code = self
+            .rest()
+            .get(..4)
+            .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|h| u32::from_str_radix(h, 16).ok())
+            .and_then(char::from_u32);
+        match code {
+            Some(c) => {
+                self.at += 4;
+                Ok(c)
+            }
+            None => self.fail("four hex digits of a character were expected"),
+        }
+    }
+}
+
+fn quoted(f: &mut fmt::Formatter, s: &str) -> fmt::Result {
+    f.write_char('"')?;
+    for c in s.chars() {
+        match c {
+            '"' => f.write_str("\\\"")?,
+            '\\' => f.write_str("\\\\")?,
+            '\n' => f.write_str("\\n")?,
+            c if c < ' ' => write!(f, "\\u{:04x}", c as u32)?,
+            c => f.write_char(c)?,
+        }
+    }
+    f.write_char('"')
+}
+
+impl Display for Json {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Json::Null => f.write_str("null"),
+            Json::Bool(b) => write!(f, "{b}"),
+            Json::Number(n) => write!(f, "{n}"),
+            Json::String(s) => quoted(f, s),
+            Json::List(list) => {
+                f.write_char('[')?;
+                for (i, v) in list.iter().enumerate() {
+                    if i > 0 {
+                        f.write_char(',')?;
+                    }
+                    write!(f, "{v}")?;
+                }
+                f.write_char(']')
+            }
+            Json::Object(map) => {
+                f.write_char('{')?;
+                for (i, (k, v)) in map.iter().enumerate() {
+                    if i > 0 {
+                        f.write_char(',')?;
+                    }
+                    quoted(f, k)?;
+                    write!(f, ":{v}")?;
+                }
+                f.write_char('}')
+            }
+        }
+    }
+}
+--- review
+About two hundred lines, and it reads real JSON files. Three things are still missing for the full standard: characters beyond U+FFFF written as *pairs* (`\ud83c\udf44` is 🍄), strict numbers (`01` and `+1` are not allowed), and refusing raw control characters in strings. Add them in the Bench. The file format is described in RFC 8259.
+
+**In real life** you use `serde_json`. It goes a step further: it doesn't build a tree at all, but writes the values straight into your own structs. Put `#[derive(Deserialize)]` on a struct, and look at the generated code with *Tools*, *Expand macros*. You'll recognise a good deal of it.
+
+=== vault | A database that survives a crash
+able: design an on-disk format, recover from a crash, and compact a log
+needs: pt
+--- brief
+A **key-value store** on disk, built on the idea that is inside almost every database: a *log*. Nothing is ever overwritten. Each change is appended to the end of the file, and when it is opened, the file is read from the start and gives the current state.
+
+Why? Because appending is the one thing that can't destroy anything old. If the power fails in the middle of writing, the last entry is broken and everything before it is untouched.
+
+```set  a = 1
+set  b = 2
+set  a = 3      the old a is now rubbish
+del  b          so is b, and the deletion later on```
+--- think
+- How does your program recognise, on opening, that the last entry was only half written?
+- What stays in memory, and what only on disk? How large may the database become?
+- The file grows with every change, even if there's only one key. When do you clean up, and what if the power fails *then*?
+--- task | slice | One entry as bytes
+An entry consists of a check sum (4 bytes), length of the key (4), length of the value (4), the key, the value. All numbers are little-endian. A deletion has the value length `u32::MAX` and no value.
+
+The check sum covers everything that comes after it. `decode` returns the entry and its length in bytes, or `None` if it's incomplete or damaged.
+>>> code
+/// FNV-1a: small, fast, and good enough to notice damage.
+fn checksum(bytes: &[u8]) -> u32 {
+    bytes.iter().fold(0x811c9dc5, |h, b| (h ^ *b as u32).wrapping_mul(0x01000193))
+}
+
+#[derive(Debug, PartialEq)]
+struct Entry {
+    key: Vec<u8>,
+    value: Option<Vec<u8>>,      // None: deleted
+}
+
+fn encode(key: &[u8], value: Option<&[u8]>) -> Vec<u8> {
+    todo!()
+}
+
+fn decode(bytes: &[u8]) -> Option<(Entry, usize)> {
+    todo!()
+}
+
+fn main() {
+}
+>>> tests
+#[test] fn there_and_back() { for v in [Some(&b"value"[..]), Some(b""), None] { let b = encode(b"key", v); let (e, n) = decode(&b).unwrap(); assert_eq!((e.key.as_slice(), e.value.as_deref(), n), (&b"key"[..], v, b.len())); } }
+#[test] fn the_format_is_exact() { let b = encode(b"k", Some(b"vv")); assert_eq!(b.len(), 15); assert_eq!(&b[4..], [1, 0, 0, 0, 2, 0, 0, 0, b'k', b'v', b'v']); assert_eq!(b[..4], checksum(&b[4..]).to_le_bytes()); }
+#[test] fn half_an_entry() { let b = encode(b"key", Some(b"value")); for n in 0..b.len() { assert!(decode(&b[..n]).is_none(), "{n} bytes were accepted"); } }
+#[test] fn a_flipped_bit() { let b = encode(b"key", Some(b"value")); for i in 0..b.len() { let mut d = b.clone(); d[i] ^= 4; assert!(decode(&d).is_none(), "damage at byte {i} went unnoticed"); } }
+#[test] fn what_follows_is_ignored() { let mut b = encode(b"a", Some(b"1")); let n = b.len(); b.extend(encode(b"b", None)); assert_eq!(decode(&b).unwrap().1, n); }
+#[test] fn absurd_lengths_are_harmless() { let mut b = vec![0; 40]; b[4..12].copy_from_slice(&[0xfe; 8]); assert!(decode(&b).is_none()); }
+>>> hints
+- `bytes.get(a..b)?` never panics. `u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?)`
+- A damaged length can be enormous. Add with `checked_add`, or calculate in `u64`. On a 64-bit phone `usize` is enough.
+- Check the sum last, when you know how long the entry is.
+>>> solution
+/// FNV-1a: small, fast, and good enough to notice damage.
+fn checksum(bytes: &[u8]) -> u32 {
+    bytes.iter().fold(0x811c9dc5, |h, b| (h ^ *b as u32).wrapping_mul(0x01000193))
+}
+
+#[derive(Debug, PartialEq)]
+struct Entry {
+    key: Vec<u8>,
+    value: Option<Vec<u8>>,      // None: deleted
+}
+
+const HEAD: usize = 12;
+const DELETED: u32 = u32::MAX;
+
+fn encode(key: &[u8], value: Option<&[u8]>) -> Vec<u8> {
+    let mut out = vec![0; 4];
+    out.extend((key.len() as u32).to_le_bytes());
+    out.extend(value.map_or(DELETED, |v| v.len() as u32).to_le_bytes());
+    out.extend(key);
+    out.extend(value.unwrap_or_default());
+    let sum = checksum(&out[4..]);
+    out[..4].copy_from_slice(&sum.to_le_bytes());
+    out
+}
+
+fn number(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn decode(bytes: &[u8]) -> Option<(Entry, usize)> {
+    let sum = number(bytes, 0)?;
+    let key_len = number(bytes, 4)? as usize;
+    let value_len = number(bytes, 8)?;
+    let split = HEAD.checked_add(key_len)?;
+    let end = split.checked_add(if value_len == DELETED { 0 } else { value_len as usize })?;
+    if checksum(bytes.get(4..end)?) != sum {
+        return None;
+    }
+    let value = (value_len != DELETED).then(|| bytes[split..end].to_vec());
+    Some((Entry { key: bytes[HEAD..split].to_vec(), value }, end))
+}
+
+fn main() {
+}
+>>> why
+Never trust a length that comes from a file. `Vec::with_capacity(key_len)` with a damaged number would ask for four gigabytes.
+--- task | raii | The store
+In memory, keep only an **index**: for each key, where its newest entry begins in the file and how long it is. `get` reads the value from disk.
+
+`open` reads the file from the start. At the first entry that can't be read, it **cuts the file off there** and carries on. That is the whole crash recovery.
+>>> add
+use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+struct Vault {
+    path: PathBuf,
+    file: File,
+    index: HashMap<Vec<u8>, (u64, usize)>,
+    end: u64,
+}
+
+impl Vault {
+    fn open(path: impl AsRef<Path>) -> io::Result<Vault> {
+        todo!()
+    }
+    fn set(&mut self, key: &[u8], value: &[u8]) -> io::Result<()> {
+        todo!()
+    }
+    fn get(&mut self, key: &[u8]) -> io::Result<Option<Vec<u8>>> {
+        todo!()
+    }
+    /// Returns whether the key existed.
+    fn delete(&mut self, key: &[u8]) -> io::Result<bool> {
+        todo!()
+    }
+}
+>>> tests
+struct Tmp(PathBuf); impl Tmp { fn new(n: &str) -> Tmp { let p = std::env::temp_dir().join(format!("vault-{}-{n}", std::process::id())); let _ = std::fs::remove_file(&p); Tmp(p) } } impl Drop for Tmp { fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); } }
+#[test] fn set_and_get() { let t = Tmp::new("a"); let mut v = Vault::open(&t.0).unwrap(); v.set(b"a", b"1").unwrap(); v.set(b"b", b"2").unwrap(); v.set(b"a", b"3").unwrap(); assert_eq!(v.get(b"a").unwrap().unwrap(), b"3"); assert_eq!(v.get(b"b").unwrap().unwrap(), b"2"); assert_eq!(v.get(b"c").unwrap(), None); }
+#[test] fn deleting() { let t = Tmp::new("b"); let mut v = Vault::open(&t.0).unwrap(); v.set(b"a", b"1").unwrap(); assert!(v.delete(b"a").unwrap()); assert!(!v.delete(b"a").unwrap()); assert_eq!(v.get(b"a").unwrap(), None); }
+#[test] fn opening_again() { let t = Tmp::new("c"); { let mut v = Vault::open(&t.0).unwrap(); v.set(b"a", b"1").unwrap(); v.set(b"b", b"2").unwrap(); v.delete(b"a").unwrap(); } let mut v = Vault::open(&t.0).unwrap(); assert_eq!(v.get(b"a").unwrap(), None); assert_eq!(v.get(b"b").unwrap().unwrap(), b"2"); }
+#[test] fn surviving_a_crash() { let t = Tmp::new("d"); { let mut v = Vault::open(&t.0).unwrap(); v.set(b"a", b"1").unwrap(); v.set(b"b", b"22222222").unwrap(); } let full = std::fs::read(&t.0).unwrap(); for cut in 14..full.len() { std::fs::write(&t.0, &full[..cut]).unwrap(); let mut v = Vault::open(&t.0).unwrap(); assert_eq!(v.get(b"a").unwrap().unwrap(), b"1"); assert_eq!(v.get(b"b").unwrap(), None); v.set(b"c", b"new").unwrap(); drop(v); assert_eq!(Vault::open(&t.0).unwrap().get(b"c").unwrap().unwrap(), b"new", "written after the crash and lost"); } }
+>>> hints
+- `OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path)?`
+- In `open`: `read_to_end`, then `while let Some((entry, len)) = decode(&bytes[at..])`. After the loop `file.set_len(at as u64)?`.
+- One private `append` for `set` and `delete`: go to `end`, write everything in **one** `write_all`, and only then update the index.
+>>> more
+use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+struct Vault {
+    path: PathBuf,
+    file: File,
+    index: HashMap<Vec<u8>, (u64, usize)>,
+    end: u64,
+}
+
+impl Vault {
+    fn open(path: impl AsRef<Path>) -> io::Result<Vault> {
+        let path = path.as_ref().to_path_buf();
+        let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path)?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+
+        let mut index = HashMap::new();
+        let mut at = 0;
+        while let Some((entry, len)) = decode(&bytes[at..]) {
+            match entry.value {
+                Some(_) => index.insert(entry.key, (at as u64, len)),
+                None => index.remove(&entry.key),
+            };
+            at += len;
+        }
+        // whatever is left was being written when the power went
+        file.set_len(at as u64)?;
+        Ok(Vault { path, file, index, end: at as u64 })
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> io::Result<(u64, usize)> {
+        let at = self.end;
+        self.file.seek(SeekFrom::Start(at))?;
+        self.file.write_all(bytes)?;
+        self.end += bytes.len() as u64;
+        Ok((at, bytes.len()))
+    }
+
+    fn set(&mut self, key: &[u8], value: &[u8]) -> io::Result<()> {
+        let place = self.append(&encode(key, Some(value)))?;
+        self.index.insert(key.to_vec(), place);
+        Ok(())
+    }
+
+    fn get(&mut self, key: &[u8]) -> io::Result<Option<Vec<u8>>> {
+        let Some(&(at, len)) = self.index.get(key) else {
+            return Ok(None);
+        };
+        let mut bytes = vec![0; len];
+        self.file.seek(SeekFrom::Start(at))?;
+        self.file.read_exact(&mut bytes)?;
+        match decode(&bytes) {
+            Some((entry, _)) => Ok(entry.value),
+            None => Err(io::Error::new(io::ErrorKind::InvalidData, "a damaged entry")),
+        }
+    }
+
+    /// Returns whether the key existed.
+    fn delete(&mut self, key: &[u8]) -> io::Result<bool> {
+        if !self.index.contains_key(key) {
+            return Ok(false);
+        }
+        self.append(&encode(key, None))?;
+        self.index.remove(key);
+        Ok(true)
+    }
+}
+>>> why
+The test cuts the file at *every* possible place. When you write something that must survive accidents, make the accidents happen, all of them.
+--- task | costs | Cleaning up
+`compact` writes a new file with only the newest entry of each key, and puts it in place of the old one. If the power fails at **any** moment, there must be a complete database: the old one or the new one.
+>>> add
+impl Vault {
+    fn compact(&mut self) -> io::Result<()> {
+        todo!()
+    }
+    fn size(&self) -> u64 {
+        self.end
+    }
+}
+>>> tests
+fn tmp(n: &str) -> PathBuf { let p = std::env::temp_dir().join(format!("vault-{}-{n}", std::process::id())); let _ = std::fs::remove_file(&p); p }
+#[test] fn it_gets_smaller_and_loses_nothing() { let p = tmp("x"); let mut v = Vault::open(&p).unwrap(); for i in 0..200u32 { v.set(b"same", &i.to_le_bytes()).unwrap(); } v.set(b"other", b"o").unwrap(); v.set(b"gone", b"g").unwrap(); v.delete(b"gone").unwrap(); let before = v.size(); v.compact().unwrap(); assert!(v.size() * 20 < before, "{} is hardly smaller than {before}", v.size()); assert_eq!(v.get(b"same").unwrap().unwrap(), 199u32.to_le_bytes()); assert_eq!(v.get(b"gone").unwrap(), None); assert_eq!(std::fs::metadata(&p).unwrap().len(), v.size()); std::fs::remove_file(p).unwrap(); }
+#[test] fn life_goes_on_afterwards() { let p = tmp("y"); let mut v = Vault::open(&p).unwrap(); v.set(b"a", b"1").unwrap(); v.compact().unwrap(); v.set(b"b", b"2").unwrap(); drop(v); let mut v = Vault::open(&p).unwrap(); assert_eq!(v.get(b"a").unwrap().unwrap(), b"1"); assert_eq!(v.get(b"b").unwrap().unwrap(), b"2"); std::fs::remove_file(p).unwrap(); }
+#[test] fn done_by_rename() { let own = include_str!(file!()).split("#[cfg(test)]").next().unwrap(); assert!(own.contains("rename("), "only a rename replaces a file in one step"); assert!(own.contains("sync_all"), "before the rename, the new file must really be on the disk"); }
+>>> hints
+- A second `Vault` at `path.with_extension("new")` can already do nearly everything. Delete any old leftovers there first.
+- Order: write everything, `sync_all()`, `fs::rename`, and only then switch over the fields in memory.
+- `*self = Vault { path: self.path.clone(), ..new }`
+>>> more
+impl Vault {
+    fn compact(&mut self) -> io::Result<()> {
+        let temp = self.path.with_extension("new");
+        let _ = std::fs::remove_file(&temp);
+        let mut new = Vault::open(&temp)?;
+        let keys: Vec<Vec<u8>> = self.index.keys().cloned().collect();
+        for key in keys {
+            if let Some(value) = self.get(&key)? {
+                new.set(&key, &value)?;
+            }
+        }
+        new.file.sync_all()?;
+        std::fs::rename(&temp, &self.path)?;
+        *self = Vault { path: self.path.clone(), ..new };
+        Ok(())
+    }
+    fn size(&self) -> u64 {
+        self.end
+    }
+}
+--- review
+You've built the storage engine called *Bitcask*, which ran in production for years at large companies. Its limits: all keys must fit in memory, and you can't ask for a range of keys. Databases such as RocksDB solve that by sorting the data when they clean up. The log at the front has stayed.
+
+**The honest question:** when is something *really* saved? `write_all` only hands the data to the system. Until `sync_data()` returns, a power cut can still take it. Calling that after every change is safe and slow. Real databases let you choose, or gather many changes into one `sync`.
+
+Measure it in the Bench: a thousand `set`s with and without `sync_data`. You'll see why the question matters.

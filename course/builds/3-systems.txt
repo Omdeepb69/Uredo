@@ -1,0 +1,916 @@
+=== pool | A thread pool
+able: build a thread pool that shuts down cleanly and survives failing jobs
+needs: pa
+--- brief
+Starting a thread for each small job is wasteful, and ten thousand of them at once will bring the system down. A **pool** keeps a few threads ready, which fetch one job after another from a queue. Almost every server and every game has one inside.
+
+```let pool = Pool::new(4);
+let answer = pool.submit(|| expensive_thing());
+do_something_else();
+println!("{}", answer.wait().unwrap());```
+
+The easy part takes twenty lines. The interesting part is everything that can go wrong: the end of the program, a job that panics, and a queue that grows faster than it's worked off.
+--- think
+- What type does "some job or other" have? What must it be able to do so that another thread may run it?
+- The pool is dropped while jobs are still waiting. Run them, or throw them away? What would the user expect?
+- A job panics. What should happen to the worker, and what does the person waiting for the result find out?
+--- task | channel | Workers
+`Pool::new(n)` starts `n` threads, and `run` hands over a job. When the pool is dropped, **all jobs that were handed over are finished** first, and all threads have ended.
+>>> code
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::{self, JoinHandle};
+
+type Job = Box<dyn FnOnce() + Send>;
+
+struct Pool {
+    queue: Option<mpsc::Sender<Job>>,
+    workers: Vec<JoinHandle<()>>,
+}
+
+impl Pool {
+    fn new(n: usize) -> Pool {
+        todo!()
+    }
+    fn run(&self, job: impl FnOnce() + Send + 'static) {
+        todo!()
+    }
+}
+
+fn main() {
+}
+>>> tests
+use std::sync::atomic::{AtomicU32, Ordering::SeqCst}; use std::time::{Duration, Instant};
+#[test] fn every_job_runs_once() { let n = Arc::new(AtomicU32::new(0)); { let p = Pool::new(4); for _ in 0..200 { let n = n.clone(); p.run(move || { n.fetch_add(1, SeqCst); }); } } assert_eq!(n.load(SeqCst), 200); }
+#[test] fn at_the_same_time() { let t = Instant::now(); { let p = Pool::new(8); for _ in 0..8 { p.run(|| thread::sleep(Duration::from_millis(80))); } } assert!(t.elapsed() < Duration::from_millis(400), "one after another"); }
+#[test] fn no_more_than_n_at_once() { let (now, most) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0))); { let p = Pool::new(3); for _ in 0..30 { let (now, most) = (now.clone(), most.clone()); p.run(move || { most.fetch_max(now.fetch_add(1, SeqCst) + 1, SeqCst); thread::sleep(Duration::from_millis(3)); now.fetch_sub(1, SeqCst); }); } } assert_eq!(most.load(SeqCst), 3); }
+>>> hints
+- All workers share the receiving end: `Arc<Mutex<mpsc::Receiver<Job>>>`.
+- `let job = rx.lock().unwrap().recv();` on a line of its own, so that the lock is free while the job runs.
+- `Drop`: first drop the sender (`self.queue.take()`), so that `recv` returns an `Err` once the queue is empty. Then `join` all of them. That's why `queue` is an `Option`.
+>>> solution
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::{self, JoinHandle};
+
+type Job = Box<dyn FnOnce() + Send>;
+
+struct Pool {
+    queue: Option<mpsc::Sender<Job>>,
+    workers: Vec<JoinHandle<()>>,
+}
+
+impl Pool {
+    fn new(n: usize) -> Pool {
+        let (tx, rx) = mpsc::channel::<Job>();
+        let rx = Arc::new(Mutex::new(rx));
+        let workers = (0..n)
+            .map(|_| {
+                let rx = Arc::clone(&rx);
+                thread::spawn(move || loop {
+                    let job = rx.lock().unwrap().recv();
+                    match job {
+                        Ok(job) => job(),
+                        Err(_) => break,
+                    }
+                })
+            })
+            .collect();
+        Pool { queue: Some(tx), workers }
+    }
+    fn run(&self, job: impl FnOnce() + Send + 'static) {
+        let queue = self.queue.as_ref().expect("the queue lives as long as the pool");
+        queue.send(Box::new(job)).expect("the workers live as long as the queue");
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        drop(self.queue.take());
+        for w in self.workers.drain(..) {
+            let _ = w.join();
+        }
+    }
+}
+
+fn main() {
+}
+--- task | generic | Results
+`submit` returns a `Ticket<T>`. `wait()` waits for the result. If the job **panicked**, `wait` returns an `Err`, and the worker goes on with the next job as if nothing had happened.
+>>> add
+struct Ticket<T> {
+    result: mpsc::Receiver<T>,
+}
+
+#[derive(Debug, PartialEq)]
+struct Panicked;
+
+impl<T> Ticket<T> {
+    fn wait(self) -> Result<T, Panicked> {
+        todo!()
+    }
+}
+
+impl Pool {
+    fn submit<T: Send + 'static>(&self, job: impl FnOnce() -> T + Send + 'static) -> Ticket<T> {
+        todo!()
+    }
+}
+>>> tests
+#[test] fn brings_back_the_result() { let p = Pool::new(2); let t: Vec<_> = (0..10u64).map(|n| p.submit(move || n * n)).collect(); assert_eq!(t.into_iter().map(|t| t.wait().unwrap()).sum::<u64>(), 285); }
+#[test] fn a_panic_becomes_an_error() { let p = Pool::new(1); let bad = p.submit(|| -> u8 { panic!("this message is expected") }); let good = p.submit(|| 5); assert_eq!(bad.wait(), Err(Panicked)); assert_eq!(good.wait(), Ok(5)); }
+#[test] fn workers_survive_many_panics() { let p = Pool::new(2); for _ in 0..10 { p.run(|| panic!("this one too")); } assert_eq!(p.submit(|| "alive").wait(), Ok("alive")); }
+#[test] fn an_unwanted_ticket_is_harmless() { let p = Pool::new(1); drop(p.submit(|| 1)); assert_eq!(p.submit(|| 2).wait(), Ok(2)); }
+>>> hints
+- `std::panic::catch_unwind(AssertUnwindSafe(job))` stops a panic inside the worker.
+- If the job panics, the sending end for its result gets dropped along the way. `recv` then returns an `Err`, and you have your message.
+- The person may have dropped the ticket already, so a failed `send` of the result is no reason to panic.
+>>> edit
+                        Ok(job) => job(), ⇒                         // the job's own channel reports the panic; the worker lives on⏎                        Ok(job) => drop(catch_unwind(AssertUnwindSafe(job))),
+use std::sync::{mpsc, Arc, Mutex}; ⇒ use std::panic::{catch_unwind, AssertUnwindSafe};⏎use std::sync::{mpsc, Arc, Mutex};
+>>> more
+struct Ticket<T> {
+    result: mpsc::Receiver<T>,
+}
+
+#[derive(Debug, PartialEq)]
+struct Panicked;
+
+impl<T> Ticket<T> {
+    fn wait(self) -> Result<T, Panicked> {
+        self.result.recv().map_err(|_| Panicked)
+    }
+}
+
+impl Pool {
+    fn submit<T: Send + 'static>(&self, job: impl FnOnce() -> T + Send + 'static) -> Ticket<T> {
+        let (tx, result) = mpsc::channel();
+        self.run(move || {
+            let _ = tx.send(job());
+        });
+        Ticket { result }
+    }
+}
+>>> why
+The panic isn't reported anywhere explicitly. It *follows* from ownership: the sender dies with the job, and the receiver notices.
+--- task | thread | Dividing a list
+`map` applies a function to all items of a `Vec` and returns the results in order. Put several items into one job, because a million tiny jobs would do nothing but queue up. If a job panics, `map` should panic as well.
+>>> add
+impl Pool {
+    fn map<T, R>(&self, items: Vec<T>, f: impl Fn(T) -> R + Send + Sync + 'static) -> Vec<R>
+    where
+        T: Send + 'static,
+        R: Send + 'static,
+    {
+        items.into_iter().map(f).collect()
+    }
+}
+>>> tests
+use std::time::{Duration, Instant};
+#[test] fn in_order() { let p = Pool::new(3); assert_eq!(p.map((0..1000).collect(), |n: u32| n * 2), (0..1000).map(|n| n * 2).collect::<Vec<_>>()); }
+#[test] fn small_and_empty_lists() { let p = Pool::new(8); assert_eq!(p.map(vec![1, 2], |n: i32| n + 1), [2, 3]); assert_eq!(p.map(Vec::<i32>::new(), |n| n), []); }
+#[test] fn really_shared_out() { let p = Pool::new(4); let t = Instant::now(); p.map(vec![(); 16], |_| thread::sleep(Duration::from_millis(20))); assert!(t.elapsed() < Duration::from_millis(220), "took {:?}", t.elapsed()); }
+#[test] #[should_panic] fn a_panic_comes_through() { Pool::new(2).map(vec![1, 0], |n: i32| 10 / n); }
+#[test] fn not_one_job_per_item() { let p = Pool::new(2); let ids = p.map((0..20_000).collect::<Vec<u32>>(), |n| (n, thread::current().id())); assert_eq!(ids.len(), 20_000); let own = include_str!(file!()).split("#[cfg(test)]").next().unwrap(); let m = &own[own.rfind("fn map").unwrap()..]; assert!(m.contains("chunk") || m.contains("take(") || m.contains("split_off"), "each item still seems to be a job of its own"); }
+>>> hints
+- `f` goes into an `Arc`, because several jobs use it.
+- Around four pieces for each worker works well: large enough to be worth it, and small enough that nobody is left waiting for a slow one.
+- Cut the items by value: `let mut items = items.into_iter();` and `items.by_ref().take(size).collect::<Vec<_>>()`, until a piece is empty.
+>>> more
+impl Pool {
+    fn map<T, R>(&self, items: Vec<T>, f: impl Fn(T) -> R + Send + Sync + 'static) -> Vec<R>
+    where
+        T: Send + 'static,
+        R: Send + 'static,
+    {
+        let f = Arc::new(f);
+        let size = items.len().div_ceil(self.workers.len() * 4).max(1);
+        let mut items = items.into_iter();
+        let mut tickets = Vec::new();
+        loop {
+            let chunk: Vec<T> = items.by_ref().take(size).collect();
+            if chunk.is_empty() {
+                break;
+            }
+            let f = Arc::clone(&f);
+            tickets.push(self.submit(move || chunk.into_iter().map(|x| f(x)).collect::<Vec<R>>()));
+        }
+        tickets.into_iter().flat_map(|t| t.wait().expect("a job panicked")).collect()
+    }
+}
+--- review
+A trap that's still in there: if a job inside the pool calls `map` on **the same pool** and waits, all the workers may end up waiting for jobs that nobody is free to do. That's a deadlock without a single mutex.
+
+**In real life** it's called `rayon`. Its solution is *work stealing*: each worker has a queue of its own, and whoever has nothing to do steals from others. And whoever waits helps with the work in the meantime, so the deadlock can't happen. `v.par_iter().map(f).collect()`, and you're done. The crate is on the shelf. Compare it with yours in the Bench.
+
+=== serve | A web server
+able: write a network service that parses untrusted input and handles many clients
+needs: pa
+--- brief
+HTTP is a conversation in plain text. A browser connects and says:
+
+```GET /hello?name=Ada HTTP/1.1
+Host: localhost
+```
+
+and the server answers:
+
+```HTTP/1.1 200 OK
+Content-Length: 10
+
+Hello, Ada```
+
+You'll write a server that speaks this, using nothing but the standard library. It runs on your device: start it in the Bench, and open `http://127.0.0.1:8080` in the browser of this phone.
+--- think
+- A client sends one byte per second, or nothing at all. How do you prevent it from blocking your server for ever?
+- Where's the border between *understanding a request* and *deciding what to answer*? Can both be tested without a network?
+- Somebody requests `/../../secret`. Who has to notice?
+--- task | errtype | Reading a request
+`read_request` reads from **anything that is `BufRead`**, and so also from a simple `&[u8]` in tests. It reads the first line, the header lines up to an empty one, and then as many bytes of body as `Content-Length` says.
+
+- Names of headers are stored in lower case. Lines end in `\r\n` or `\n`.
+- The query is separated from the path, and `%20` and `+` are decoded.
+- Limits: 8 KB for the head, 1 MB for the body. Beyond that: `TooLarge`.
+- Everything that makes no sense: `Bad`. If the connection ends before the first line: `Closed`.
+>>> code
+use std::collections::HashMap;
+use std::io::{self, BufRead, Read};
+
+#[derive(Debug, Default, PartialEq)]
+struct Request {
+    method: String,
+    path: String,
+    query: HashMap<String, String>,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+}
+
+#[derive(Debug)]
+enum Error {
+    Bad(&'static str),
+    TooLarge,
+    Closed,
+    Io(io::Error),
+}
+
+fn read_request(from: &mut impl BufRead) -> Result<Request, Error> {
+    todo!()
+}
+
+fn main() {
+}
+>>> tests
+fn read(s: &str) -> Result<Request, Error> { read_request(&mut s.as_bytes()) }
+#[test] fn a_simple_one() { let r = read("GET / HTTP/1.1\r\nHost: x\r\n\r\n").unwrap(); assert_eq!((r.method.as_str(), r.path.as_str(), r.headers["host"].as_str()), ("GET", "/", "x")); }
+#[test] fn query_and_escapes() { let r = read("GET /a%20b?name=Ada+L&x=%C3%A9&flag HTTP/1.1\r\n\r\n").unwrap(); assert_eq!(r.path, "/a b"); assert_eq!((r.query["name"].as_str(), r.query["x"].as_str(), r.query["flag"].as_str()), ("Ada L", "é", "")); }
+#[test] fn with_a_body() { let r = read("POST /p HTTP/1.1\nCONTENT-length: 5\n\nhello, and more").unwrap(); assert_eq!(r.body, b"hello"); }
+#[test] fn nonsense() { for s in ["GET\r\n\r\n", "GET / HTTP/1.1 x\r\n\r\n", "GET / FTP/1\r\n\r\n", "GET / HTTP/1.1\r\nno colon\r\n\r\n", "GET / HTTP/1.1\r\nContent-Length: -1\r\n\r\n", "GET /%zz HTTP/1.1\r\n\r\n", "GET / HTTP/1.1\r\nHost: x\r\n"] { assert!(matches!(read(s), Err(Error::Bad(_))), "{s:?} gave {:?}", read(s)); } }
+#[test] fn limits() { let long = format!("GET /{} HTTP/1.1\r\n\r\n", "a".repeat(20_000)); assert!(matches!(read(&long), Err(Error::TooLarge))); assert!(matches!(read("POST / HTTP/1.1\r\nContent-Length: 99999999999\r\n\r\n"), Err(Error::TooLarge))); }
+#[test] fn nobody_there() { assert!(matches!(read(""), Err(Error::Closed))); }
+#[test] fn a_body_cut_short() { assert!(read("POST / HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc").is_err()); }
+>>> hints
+- `from.by_ref().take(limit).read_line(&mut line)` never reads more than the limit. If a line then has no `\n` at its end, either the limit was reached or the connection has ended.
+- Decode percent signs into bytes first, and at the end turn them into text with `String::from_utf8`.
+- `impl From<io::Error> for Error` makes `?` pleasant.
+- Allocate the body only **after** checking its length.
+>>> solution
+use std::collections::HashMap;
+use std::io::{self, BufRead, Read};
+
+#[derive(Debug, Default, PartialEq)]
+struct Request {
+    method: String,
+    path: String,
+    query: HashMap<String, String>,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+}
+
+#[derive(Debug)]
+enum Error {
+    Bad(&'static str),
+    TooLarge,
+    Closed,
+    Io(io::Error),
+}
+
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Self {
+        Error::Io(e)
+    }
+}
+
+const MAX_HEAD: usize = 8 * 1024;
+const MAX_BODY: usize = 1024 * 1024;
+
+/// One line without its ending. `left` is what remains of the limit.
+fn line(from: &mut impl BufRead, left: &mut usize) -> Result<Option<String>, Error> {
+    let mut bytes = Vec::new();
+    let n = from.by_ref().take(*left as u64).read_until(b'\n', &mut bytes)?;
+    if n == 0 && *left > 0 {
+        return Ok(None);
+    }
+    *left -= n;
+    if bytes.pop() != Some(b'\n') {
+        return Err(if *left == 0 { Error::TooLarge } else { Error::Bad("the head was cut short") });
+    }
+    if bytes.last() == Some(&b'\r') {
+        bytes.pop();
+    }
+    String::from_utf8(bytes).map(Some).map_err(|_| Error::Bad("the head is not text"))
+}
+
+fn decode(s: &str) -> Result<String, Error> {
+    let mut out = Vec::new();
+    let mut bytes = s.bytes();
+    while let Some(b) = bytes.next() {
+        out.push(match b {
+            b'+' => b' ',
+            b'%' => {
+                let mut digit = || bytes.next().and_then(|b| (b as char).to_digit(16));
+                match (digit(), digit()) {
+                    (Some(a), Some(b)) => (a * 16 + b) as u8,
+                    _ => return Err(Error::Bad("a broken % escape")),
+                }
+            }
+            b => b,
+        });
+    }
+    String::from_utf8(out).map_err(|_| Error::Bad("an escape that is not text"))
+}
+
+fn read_request(from: &mut impl BufRead) -> Result<Request, Error> {
+    let mut left = MAX_HEAD;
+    let first = line(from, &mut left)?.ok_or(Error::Closed)?;
+    let parts: Vec<&str> = first.split(' ').collect();
+    let [method, target, version] = parts[..] else {
+        return Err(Error::Bad("the first line needs three parts"));
+    };
+    if !version.starts_with("HTTP/1.") {
+        return Err(Error::Bad("not HTTP/1"));
+    }
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let mut r = Request { method: method.into(), path: decode(path)?, ..Default::default() };
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        r.query.insert(decode(k)?, decode(v)?);
+    }
+    loop {
+        let l = line(from, &mut left)?.ok_or(Error::Bad("the head never ends"))?;
+        if l.is_empty() {
+            break;
+        }
+        let (name, value) = l.split_once(':').ok_or(Error::Bad("a header without a colon"))?;
+        r.headers.insert(name.trim().to_lowercase(), value.trim().to_string());
+    }
+    if let Some(n) = r.headers.get("content-length") {
+        if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(Error::Bad("a length that is not a number"));
+        }
+        let n: usize = n.parse().map_err(|_| Error::TooLarge)?;
+        if n > MAX_BODY {
+            return Err(Error::TooLarge);
+        }
+        r.body = vec![0; n];
+        from.read_exact(&mut r.body)?;
+    }
+    Ok(r)
+}
+
+fn main() {
+}
+>>> why
+More than half of this deals with input that nobody sends in good faith. That's normal. On a network, the unfriendly case *is* a case.
+--- task | closure | Answers and routes
+Now the other half. `Response` knows how to write itself. The `Router` finds the right function for a method and a path.
+
+- `:name` in a pattern matches one part of the path and passes it on as a parameter
+- no path fits: 404. The path fits, but not the method: 405.
+- `Content-Length` is always there
+>>> add
+use std::io::Write;
+
+#[derive(Debug, PartialEq)]
+struct Response {
+    status: u16,
+    kind: &'static str,
+    body: Vec<u8>,
+}
+
+type Params = HashMap<String, String>;
+type Handler = Box<dyn Fn(&Request, &Params) -> Response + Send + Sync>;
+
+#[derive(Default)]
+struct Router {
+    routes: Vec<(&'static str, &'static str, Handler)>,
+}
+
+impl Response {
+    fn text(status: u16, body: impl Into<String>) -> Response {
+        Response { status, kind: "text/plain; charset=utf-8", body: body.into().into_bytes() }
+    }
+    fn write(&self, to: &mut impl Write) -> io::Result<()> {
+        todo!()
+    }
+}
+
+impl Router {
+    fn on(mut self, method: &'static str, path: &'static str, f: impl Fn(&Request, &Params) -> Response + Send + Sync + 'static) -> Self {
+        self.routes.push((method, path, Box::new(f)));
+        self
+    }
+    fn answer(&self, r: &Request) -> Response {
+        todo!()
+    }
+}
+>>> tests
+fn req(m: &str, p: &str) -> Request { Request { method: m.into(), path: p.into(), ..Default::default() } }
+fn site() -> Router { Router::default().on("GET", "/", |_, _| Response::text(200, "home")).on("GET", "/users/:id", |_, p| Response::text(200, format!("user {}", p["id"]))).on("POST", "/users", |r, _| Response::text(201, format!("{} bytes", r.body.len()))) }
+fn body(r: Response) -> (u16, String) { (r.status, String::from_utf8(r.body).unwrap()) }
+#[test] fn finds_the_route() { assert_eq!(body(site().answer(&req("GET", "/"))), (200, "home".into())); assert_eq!(body(site().answer(&req("GET", "/users/7"))), (200, "user 7".into())); assert_eq!(site().answer(&req("POST", "/users")).status, 201); }
+#[test] fn not_found() { for p in ["/nope", "/users/7/x", "/users/"] { assert_eq!(site().answer(&req("GET", p)).status, 404, "{p}"); } }
+#[test] fn wrong_method() { assert_eq!(site().answer(&req("DELETE", "/")).status, 405); assert_eq!(site().answer(&req("GET", "/users")).status, 405); }
+#[test] fn written_out() { let mut v = Vec::new(); Response::text(200, "né").write(&mut v).unwrap(); let s = String::from_utf8(v).unwrap(); let (head, rest) = s.split_once("\r\n\r\n").expect("no empty line after the head"); assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}"); assert!(head.to_lowercase().contains("content-length: 3"), "{head}"); assert!(head.to_lowercase().contains("content-type: text/plain")); assert_eq!(rest, "né"); }
+>>> hints
+- Compare part by part: `pattern.split('/')` and `path.split('/')`. The same number of parts, and each is either equal or starts with `:`, and then the part must not be empty.
+- Remember whether *any* path has matched. That's the difference between 404 and 405.
+- The word after the number (`OK`, `Not Found`) is for people. A small `match` is enough.
+>>> more
+use std::io::Write;
+
+#[derive(Debug, PartialEq)]
+struct Response {
+    status: u16,
+    kind: &'static str,
+    body: Vec<u8>,
+}
+
+type Params = HashMap<String, String>;
+type Handler = Box<dyn Fn(&Request, &Params) -> Response + Send + Sync>;
+
+#[derive(Default)]
+struct Router {
+    routes: Vec<(&'static str, &'static str, Handler)>,
+}
+
+impl Response {
+    fn text(status: u16, body: impl Into<String>) -> Response {
+        Response { status, kind: "text/plain; charset=utf-8", body: body.into().into_bytes() }
+    }
+    fn write(&self, to: &mut impl Write) -> io::Result<()> {
+        let word = match self.status {
+            200 => "OK",
+            201 => "Created",
+            400 => "Bad Request",
+            404 => "Not Found",
+            405 => "Method Not Allowed",
+            413 => "Content Too Large",
+            _ => "Status",
+        };
+        write!(
+            to,
+            "HTTP/1.1 {} {word}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            self.status,
+            self.kind,
+            self.body.len()
+        )?;
+        to.write_all(&self.body)
+    }
+}
+
+fn fits(pattern: &str, path: &str) -> Option<Params> {
+    let (a, b): (Vec<_>, Vec<_>) = (pattern.split('/').collect(), path.split('/').collect());
+    if a.len() != b.len() {
+        return None;
+    }
+    let mut params = Params::new();
+    for (want, have) in a.into_iter().zip(b) {
+        match want.strip_prefix(':') {
+            Some(name) if !have.is_empty() => {
+                params.insert(name.into(), have.into());
+            }
+            _ if want == have => {}
+            _ => return None,
+        }
+    }
+    Some(params)
+}
+
+impl Router {
+    fn on(mut self, method: &'static str, path: &'static str, f: impl Fn(&Request, &Params) -> Response + Send + Sync + 'static) -> Self {
+        self.routes.push((method, path, Box::new(f)));
+        self
+    }
+    fn answer(&self, r: &Request) -> Response {
+        let mut path_exists = false;
+        for (method, pattern, handler) in &self.routes {
+            if let Some(params) = fits(pattern, &r.path) {
+                if *method == r.method {
+                    return handler(r, &params);
+                }
+                path_exists = true;
+            }
+        }
+        if path_exists { Response::text(405, "not like this") } else { Response::text(404, "there is nothing here") }
+    }
+}
+--- task | mutex | On the network
+Put it together. `serve` accepts connections, reads one request from each, answers it, and closes. Each client gets its own thread, and a slow one doesn't disturb the others. After two seconds of silence, a connection is dropped.
+
+A request that can't be understood gets 400, one that's too large 413. A handler that panics must not take the server down.
+>>> add
+use std::io::BufReader;
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Runs until the listener fails.
+fn serve(listener: TcpListener, router: Router) {
+    todo!()
+}
+>>> tests
+use std::sync::atomic::{AtomicU32, Ordering::SeqCst}; use std::time::Instant; use std::net::SocketAddr;
+fn start() -> SocketAddr { let l = TcpListener::bind("127.0.0.1:0").unwrap(); let a = l.local_addr().unwrap(); let n = AtomicU32::new(0); let r = Router::default().on("GET", "/count", move |_, _| Response::text(200, (n.fetch_add(1, SeqCst) + 1).to_string())).on("POST", "/echo", |r, _| Response { status: 200, kind: "text/plain", body: r.body.clone() }).on("GET", "/boom", |_, _| panic!("this message is expected")); std::thread::spawn(move || serve(l, r)); a }
+fn ask(a: SocketAddr, s: &str) -> String { let mut c = TcpStream::connect(a).unwrap(); c.set_read_timeout(Some(Duration::from_secs(6))).unwrap(); c.write_all(s.as_bytes()).unwrap(); let mut v = Vec::new(); let _ = c.read_to_end(&mut v); String::from_utf8(v).unwrap() }
+#[test] fn it_answers() { let a = start(); assert!(ask(a, "GET /count HTTP/1.1\r\n\r\n").ends_with("\r\n\r\n1")); assert!(ask(a, "GET /count HTTP/1.1\r\n\r\n").ends_with("\r\n\r\n2")); assert!(ask(a, "POST /echo HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc").ends_with("abc")); }
+#[test] fn mistakes_get_an_answer() { let a = start(); assert!(ask(a, "what?\r\n\r\n").starts_with("HTTP/1.1 400")); assert!(ask(a, "POST /echo HTTP/1.1\r\nContent-Length: 9999999999\r\n\r\n").starts_with("HTTP/1.1 413")); assert!(ask(a, "GET /x HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 404")); }
+#[test] fn a_slow_client_holds_up_nobody() { let a = start(); let _slow = TcpStream::connect(a).unwrap(); let t = Instant::now(); assert!(ask(a, "GET /count HTTP/1.1\r\n\r\n").contains("200")); assert!(t.elapsed() < Duration::from_millis(900)); }
+#[test] fn silence_is_cut_off() { let a = start(); let mut c = TcpStream::connect(a).unwrap(); c.set_read_timeout(Some(Duration::from_secs(5))).unwrap(); let t = Instant::now(); let _ = c.read(&mut [0; 200]); assert!(t.elapsed() < Duration::from_millis(3800), "it's still waiting"); }
+#[test] fn a_panic_is_not_the_end() { let a = start(); ask(a, "GET /boom HTTP/1.1\r\n\r\n"); assert!(ask(a, "GET /count HTTP/1.1\r\n\r\n").contains("200")); }
+#[test] fn many_at_once() { let a = start(); std::thread::scope(|s| for _ in 0..30 { s.spawn(move || assert!(ask(a, "GET /count HTTP/1.1\r\n\r\n").contains("200"))); }); assert!(ask(a, "GET /count HTTP/1.1\r\n\r\n").ends_with("31")); }
+>>> hints
+- `for stream in listener.incoming()`. A single failed connection isn't a reason to stop: `let Ok(stream) = stream else { continue };`
+- The router goes into an `Arc`. Each client gets a `thread::spawn`, and a panic there ends only that thread.
+- `stream.set_read_timeout(Some(Duration::from_secs(2)))`
+- Read through `BufReader::new(&stream)` and write to `&stream`: `&TcpStream` can do both.
+>>> more
+use std::io::BufReader;
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::time::Duration;
+
+fn client(stream: TcpStream, router: &Router) -> io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    let answer = match read_request(&mut BufReader::new(&stream)) {
+        Ok(r) => router.answer(&r),
+        Err(Error::Bad(why)) => Response::text(400, why),
+        Err(Error::TooLarge) => Response::text(413, "that is too much"),
+        Err(Error::Closed) => return Ok(()),
+        Err(Error::Io(e)) => return Err(e),
+    };
+    answer.write(&mut &stream)
+}
+
+/// Runs until the listener fails.
+fn serve(listener: TcpListener, router: Router) {
+    let router = Arc::new(router);
+    for stream in listener.incoming() {
+        let Ok(stream) = stream else { continue };
+        let router = Arc::clone(&router);
+        std::thread::spawn(move || {
+            // the client may simply have gone away; that is nobody's error
+            let _ = client(stream, &router);
+        });
+    }
+}
+--- review
+Give it a `main` in the Bench and visit it with a browser on this phone:
+
+```fn main() {
+    let site = Router::default()
+        .on("GET", "/", |_, _| Response::text(200, "It runs on my phone."))
+        .on("GET", "/hello/:name", |_, p| Response::text(200, format!("Hello, {}", p["name"])));
+    let l = TcpListener::bind("127.0.0.1:8080").unwrap();
+    println!("http://127.0.0.1:8080");
+    serve(l, site);
+}```
+
+**What's missing:** a limit on the number of threads. Ten thousand connections would mean ten thousand threads. Put your thread pool in its place! And one request per connection is wasteful, since real servers keep it open (*keep-alive*).
+
+**In real life** you'd use `axum` on top of `hyper` and `tokio`. Look at their documentation some day: `Router::new().route("/hello/{name}", get(hello))`. You already know what's behind it, piece by piece.
+
+=== ember | An async runtime
+able: explain and build the machine that runs async Rust: tasks, wakers, timers
+needs: pa
+--- brief
+You've seen that a future does nothing by itself. Now build what drives it: a small **runtime**, as `tokio` is a large one. At the end this will run:
+
+```let rt = Runtime::new();
+rt.block_on(async {
+    let a = spawn(async { sleep(ms(50)).await; "a" });
+    let b = spawn(async { sleep(ms(30)).await; "b" });
+    println!("{} {}", b.await, a.await);      // after 50 ms, not 80
+});```
+
+Everything on a single thread, with no `unsafe`, in about 150 lines. It's the most demanding project here. Take your time with it.
+--- think
+- The executor has nothing to do because all tasks are waiting. How does it sleep without missing anything?
+- What exactly does a `Waker` have to know so that the *right* task gets its turn?
+- `sleep` must be woken at a certain time. By whom, if there's only one thread?
+--- task | future | Polling only when woken
+Write `block_on`. It polls the future, and if it's `Pending`, the thread goes to sleep with `thread::park()` until the waker wakes it with `unpark`. Not one unnecessary poll.
+>>> code
+use std::future::Future;
+use std::pin::pin;
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::{self, Thread};
+
+struct Unpark(Thread);
+
+impl Wake for Unpark {
+    fn wake(self: Arc<Self>) {
+        todo!()
+    }
+}
+
+fn block_on<F: Future>(future: F) -> F::Output {
+    todo!()
+}
+
+fn main() {
+    println!("{}", block_on(async { 6 * 7 }));
+}
+>>> tests
+use std::pin::Pin; use std::sync::{Mutex, atomic::{AtomicU32, Ordering::SeqCst}}; use std::time::{Duration, Instant};
+struct Later { ready: Arc<Mutex<(bool, Option<Waker>)>>, polls: Arc<AtomicU32> }
+impl Future for Later { type Output = &'static str; fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> { self.polls.fetch_add(1, SeqCst); let mut r = self.ready.lock().unwrap(); if r.0 { Poll::Ready("now") } else { r.1 = Some(cx.waker().clone()); Poll::Pending } } }
+#[test] fn ready_at_once() { assert_eq!(block_on(async { 1 + 1 }), 2); }
+#[test] fn woken_by_another_thread() { let ready = Arc::new(Mutex::new((false, None::<Waker>))); let polls = Arc::new(AtomicU32::new(0)); let r = ready.clone(); thread::spawn(move || { thread::sleep(Duration::from_millis(60)); let mut g = r.lock().unwrap(); g.0 = true; if let Some(w) = g.1.take() { w.wake(); } }); let t = Instant::now(); assert_eq!(block_on(Later { ready, polls: polls.clone() }), "now"); assert!(t.elapsed() < Duration::from_secs(2)); assert!(polls.load(SeqCst) <= 3, "polled {} times: it doesn't sleep", polls.load(SeqCst)); }
+>>> hints
+- `let waker = Waker::from(Arc::new(Unpark(thread::current())));`
+- If `unpark` comes *before* `park`, the next `park` returns at once. So no wake-up gets lost.
+>>> solution
+use std::future::Future;
+use std::pin::pin;
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::{self, Thread};
+
+struct Unpark(Thread);
+
+impl Wake for Unpark {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+fn block_on<F: Future>(future: F) -> F::Output {
+    let mut future = pin!(future);
+    let waker = Waker::from(Arc::new(Unpark(thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    loop {
+        match future.as_mut().poll(&mut cx) {
+            Poll::Ready(v) => return v,
+            Poll::Pending => thread::park(),
+        }
+    }
+}
+
+fn main() {
+    println!("{}", block_on(async { 6 * 7 }));
+}
+--- task | rc | Many tasks
+Now `Runtime`. `spawn` puts a task on the list, and `run` drives all of them until none is left. A task's waker puts **exactly this task** back into the queue. New tasks may be added from within running tasks.
+
+`Runtime` can be cloned, and clones share everything.
+>>> add
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
+use std::pin::Pin;
+use std::rc::Rc;
+use std::sync::Mutex;
+
+type Task = Pin<Box<dyn Future<Output = ()>>>;
+
+/// The part that wakers may touch, possibly from other threads.
+struct Queue {
+    ready: Mutex<VecDeque<u64>>,
+    thread: Thread,
+}
+
+struct TaskWaker {
+    id: u64,
+    queue: Arc<Queue>,
+}
+
+#[derive(Clone)]
+struct Runtime {
+    tasks: Rc<RefCell<HashMap<u64, Task>>>,
+    next_id: Rc<Cell<u64>>,
+    queue: Arc<Queue>,
+}
+
+impl Runtime {
+    fn new() -> Runtime {
+        todo!()
+    }
+    fn spawn(&self, future: impl Future<Output = ()> + 'static) {
+        todo!()
+    }
+    fn run(&self) {
+        todo!()
+    }
+}
+>>> tests
+fn pause() -> impl Future<Output = ()> { let mut first = true; std::future::poll_fn(move |cx| if std::mem::take(&mut first) { cx.waker().wake_by_ref(); Poll::Pending } else { Poll::Ready(()) }) }
+#[test] fn they_take_turns() { let rt = Runtime::new(); let log = Rc::new(RefCell::new(String::new())); for name in ["a", "b"] { let log = log.clone(); rt.spawn(async move { for i in 0..3 { log.borrow_mut().push_str(&format!("{name}{i} ")); pause().await; } }); } rt.run(); assert_eq!(*log.borrow(), "a0 b0 a1 b1 a2 b2 "); }
+#[test] fn tasks_start_tasks() { let rt = Runtime::new(); let n = Rc::new(Cell::new(0)); let (r, m) = (rt.clone(), n.clone()); rt.spawn(async move { for _ in 0..5 { let m = m.clone(); r.spawn(async move { pause().await; m.set(m.get() + 1); }); } }); rt.run(); assert_eq!(n.get(), 5); }
+#[test] fn woken_from_outside() { let rt = Runtime::new(); let slot = Arc::new(Mutex::new(None::<Waker>)); let done = Rc::new(Cell::new(false)); let (s, d) = (slot.clone(), done.clone()); let mut first = true; rt.spawn(async move { std::future::poll_fn(|cx| { if std::mem::take(&mut first) { *s.lock().unwrap() = Some(cx.waker().clone()); Poll::Pending } else { Poll::Ready(()) } }).await; d.set(true); }); thread::spawn(move || { thread::sleep(std::time::Duration::from_millis(40)); slot.lock().unwrap().take().unwrap().wake(); }); rt.run(); assert!(done.get()); }
+#[test] fn an_old_waker_is_harmless() { let rt = Runtime::new(); let slot = Rc::new(RefCell::new(None::<Waker>)); let s = slot.clone(); rt.spawn(async move { std::future::poll_fn(|cx| { *s.borrow_mut() = Some(cx.waker().clone()); Poll::Ready(()) }).await }); rt.run(); slot.borrow_mut().take().unwrap().wake(); rt.run(); }
+>>> hints
+- Waking means: push the `id` into `ready`, then `unpark` the thread.
+- In `run`, take the task **out** of the map before polling it, and put it back on `Pending`. Then nothing is borrowed while it runs, and it can call `spawn`.
+- The queue is empty but there are still tasks: `thread::park()`. No tasks left: done.
+- A woken `id` whose task has already finished is simply skipped.
+>>> more
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
+use std::pin::Pin;
+use std::rc::Rc;
+use std::sync::Mutex;
+
+type Task = Pin<Box<dyn Future<Output = ()>>>;
+
+/// The part that wakers may touch, possibly from other threads.
+struct Queue {
+    ready: Mutex<VecDeque<u64>>,
+    thread: Thread,
+}
+
+struct TaskWaker {
+    id: u64,
+    queue: Arc<Queue>,
+}
+
+impl Wake for TaskWaker {
+    fn wake(self: Arc<Self>) {
+        self.queue.ready.lock().unwrap().push_back(self.id);
+        self.queue.thread.unpark();
+    }
+}
+
+#[derive(Clone)]
+struct Runtime {
+    tasks: Rc<RefCell<HashMap<u64, Task>>>,
+    next_id: Rc<Cell<u64>>,
+    queue: Arc<Queue>,
+}
+
+impl Runtime {
+    fn new() -> Runtime {
+        Runtime {
+            tasks: Rc::default(),
+            next_id: Rc::default(),
+            queue: Arc::new(Queue { ready: Mutex::default(), thread: thread::current() }),
+        }
+    }
+
+    fn spawn(&self, future: impl Future<Output = ()> + 'static) {
+        let id = self.next_id.get();
+        self.next_id.set(id + 1);
+        self.tasks.borrow_mut().insert(id, Box::pin(future));
+        self.queue.ready.lock().unwrap().push_back(id);
+    }
+
+    /// Polls everything that is ready right now, once.
+    fn turn(&self) {
+        let ready = std::mem::take(&mut *self.queue.ready.lock().unwrap());
+        for id in ready {
+            // out of the map while it runs, so that it may spawn others
+            let task = self.tasks.borrow_mut().remove(&id);
+            let Some(mut task) = task else { continue };
+            let waker = Waker::from(Arc::new(TaskWaker { id, queue: Arc::clone(&self.queue) }));
+            if task.as_mut().poll(&mut Context::from_waker(&waker)).is_pending() {
+                self.tasks.borrow_mut().insert(id, task);
+            }
+        }
+    }
+
+    fn idle(&self) -> bool {
+        self.queue.ready.lock().unwrap().is_empty()
+    }
+
+    fn run(&self) {
+        while !self.tasks.borrow().is_empty() {
+            self.turn();
+            if self.idle() && !self.tasks.borrow().is_empty() {
+                thread::park();
+            }
+        }
+    }
+}
+--- task | asyncuse | Timers and results
+The finishing touches:
+
+- `rt.sleep(duration)` returns a future that is ready after that time. While everything sleeps, so does the thread, until exactly the next deadline.
+- `rt.start(future)` is like `spawn`, but returns a `Handle<T>`, which you can `.await` to get the result.
+>>> add
+use std::time::{Duration, Instant};
+
+struct Handle<T> {
+    slot: Rc<RefCell<(Option<T>, Option<Waker>)>>,
+}
+
+impl<T> Future for Handle<T> {
+    type Output = T;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<T> {
+        todo!()
+    }
+}
+
+impl Runtime {
+    fn start<T: 'static>(&self, future: impl Future<Output = T> + 'static) -> Handle<T> {
+        todo!()
+    }
+    fn sleep(&self, time: Duration) -> impl Future<Output = ()> + use<> {
+        async { todo!() }
+    }
+}
+// The Runtime also needs a list of timers, and run() must respect it.
+>>> tests
+fn ms(n: u64) -> Duration { Duration::from_millis(n) }
+#[test] fn sleeping_side_by_side() { let rt = Runtime::new(); let log = Rc::new(RefCell::new(vec![])); for n in [60, 20, 40] { let (r, l) = (rt.clone(), log.clone()); rt.spawn(async move { r.sleep(ms(n)).await; l.borrow_mut().push(n); }); } let t = Instant::now(); rt.run(); let e = t.elapsed(); assert_eq!(*log.borrow(), [20, 40, 60]); assert!(e >= ms(60) && e < ms(110), "took {e:?}"); }
+#[test] fn results_come_back() { let rt = Runtime::new(); let out = Rc::new(Cell::new(0)); let (r, o) = (rt.clone(), out.clone()); rt.spawn(async move { let a = r.start({ let r = r.clone(); async move { r.sleep(ms(20)).await; 40 } }); let b = r.start(async { 2 }); o.set(a.await + b.await); }); rt.run(); assert_eq!(out.get(), 42); }
+#[test] fn a_dropped_handle_does_not_stop_it() { let rt = Runtime::new(); let n = Rc::new(Cell::new(0)); let m = n.clone(); drop(rt.start(async move { m.set(1) })); rt.run(); assert_eq!(n.get(), 1); }
+#[test] fn ten_thousand_sleepers() { let rt = Runtime::new(); let n = Rc::new(Cell::new(0)); for _ in 0..10_000 { let (r, n) = (rt.clone(), n.clone()); rt.spawn(async move { r.sleep(ms(30)).await; n.set(n.get() + 1); }); } let t = Instant::now(); rt.run(); assert_eq!(n.get(), 10_000); assert!(t.elapsed() < Duration::from_secs(3)); }
+>>> hints
+- `timers: Rc<RefCell<BTreeMap<(Instant, u64), Waker>>>`. The number keeps two equal times apart, and a `BTreeMap` has the earliest first.
+- In `run`: wake all timers that are due. If nothing is ready after that, `thread::park_timeout(next - now)`, or `park()` if there are no timers.
+- `start` wraps the future in another: run it, put the result into the slot, wake whoever is waiting. That one goes to `spawn`.
+- `sleep`: `std::future::poll_fn(move |cx| if Instant::now() >= until { Ready(()) } else { note the timer; Pending })`
+>>> edit
+    next_id: Rc<Cell<u64>>,⏎    queue: Arc<Queue>,⏎}⏎⏎impl Runtime { ⇒     next_id: Rc<Cell<u64>>,⏎    queue: Arc<Queue>,⏎    timers: Rc<RefCell<BTreeMap<(Instant, u64), Waker>>>,⏎}⏎⏎impl Runtime {
+            next_id: Rc::default(), ⇒             next_id: Rc::default(),⏎            timers: Rc::default(),
+use std::collections::{HashMap, VecDeque}; ⇒ use std::collections::{BTreeMap, HashMap, VecDeque};
+        while !self.tasks.borrow().is_empty() {⏎            self.turn();⏎            if self.idle() && !self.tasks.borrow().is_empty() {⏎                thread::park();⏎            }⏎        } ⇒         while !self.tasks.borrow().is_empty() {⏎            let next = self.wake_timers();⏎            self.turn();⏎            if self.idle() && !self.tasks.borrow().is_empty() {⏎                // a timer may have been added during this turn⏎                match self.wake_timers().or(next) {⏎                    Some(at) => thread::park_timeout(at.saturating_duration_since(Instant::now())),⏎                    None => thread::park(),⏎                }⏎            }⏎        }
+>>> more
+use std::time::{Duration, Instant};
+
+struct Handle<T> {
+    slot: Rc<RefCell<(Option<T>, Option<Waker>)>>,
+}
+
+impl<T> Future for Handle<T> {
+    type Output = T;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<T> {
+        let mut slot = self.slot.borrow_mut();
+        match slot.0.take() {
+            Some(v) => Poll::Ready(v),
+            None => {
+                slot.1 = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }
+    }
+}
+
+impl Runtime {
+    /// Wakes whatever is due, and says when the next one will be.
+    fn wake_timers(&self) -> Option<Instant> {
+        let mut timers = self.timers.borrow_mut();
+        let now = Instant::now();
+        while let Some(first) = timers.first_entry() {
+            if first.key().0 > now {
+                return Some(first.key().0);
+            }
+            first.remove().wake();
+        }
+        None
+    }
+
+    fn start<T: 'static>(&self, future: impl Future<Output = T> + 'static) -> Handle<T> {
+        let slot = Rc::new(RefCell::new((None, None::<Waker>)));
+        let handle = Handle { slot: Rc::clone(&slot) };
+        self.spawn(async move {
+            let v = future.await;
+            let mut slot = slot.borrow_mut();
+            slot.0 = Some(v);
+            if let Some(w) = slot.1.take() {
+                w.wake();
+            }
+        });
+        handle
+    }
+
+    fn sleep(&self, time: Duration) -> impl Future<Output = ()> + use<> {
+        let until = Instant::now() + time;
+        let id = self.next_id.get();
+        self.next_id.set(id + 1);
+        let timers = Rc::clone(&self.timers);
+        std::future::poll_fn(move |cx| {
+            if Instant::now() >= until {
+                return Poll::Ready(());
+            }
+            timers.borrow_mut().insert((until, id), cx.waker().clone());
+            Poll::Pending
+        })
+    }
+}
+>>> why
+Ten thousand sleepers on one thread, and each takes a few hundred bytes. As threads, they would have needed gigabytes of address space.
+--- review
+That was the heart of `tokio`. What it has beyond this: it waits not only for timers but also for **network connections** (through `epoll`, a system call that watches thousands of connections at once), and it spreads tasks over several threads.
+
+The second is the reason why `tokio::spawn` wants `Send`: a task may continue on a different thread than the one it started on. Yours doesn't need that, because everything stays on one thread. So you could use `Rc` and `RefCell`. That's a real advantage, and there are runtimes that make the same choice.
+
+Next time a compiler message says *future cannot be sent between threads safely*, you'll know exactly what it means.

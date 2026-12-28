@@ -1,0 +1,20 @@
+# Made by build.sh
+/build/
+/dist/
+/app/build/
+/lens/target/
+/app/src/main/assets/course.json
+/app/src/main/assets/lens_rt.rs
+/app/src/main/assets/traces/
+
+# Never: whoever has the key can sign updates to the app
+*.jks
+*.keystore
+*.pass
+
+# Tools
+/.gradle/
+/.kotlin/
+/.idea/
+/local.properties
+__pycache__/

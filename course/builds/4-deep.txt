@@ -1,0 +1,717 @@
+=== lang | A language of your own
+able: build a programming language: lexer, compiler and a bytecode machine
+needs: cr
+--- brief
+At the end of this project stands a small programming language that you invented, with a compiler and a virtual machine, built the way Python, Lua and Java are.
+
+```let n = 10;
+let a = 0; let b = 1;
+while n > 0 {
+    print a;
+    let next = a + b;
+    a = b; b = next;
+    n = n - 1;
+}```
+
+The way there has three stations. The **lexer** turns letters into words. The **compiler** turns words into instructions for a machine that doesn't exist. The **virtual machine** is that machine.
+--- think
+- `1 + 2 * 3` has to be 7. At which point is that decided?
+- Why instructions at all? One could also walk through a tree and calculate directly. What would be simpler, and what slower?
+- A variable has a name in the text. Does the running program still need that name?
+--- task | lifestruct | The lexer
+Split the text into tokens. Names consist of letters, digits and `_`, and don't begin with a digit. `let`, `while`, `if`, `else`, `print` are keywords. `//` starts a comment until the end of the line.
+
+Tokens *borrow* their names from the source. An error gives the line.
+>>> code
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Token<'a> {
+    Number(f64),
+    Name(&'a str),
+    Let, While, If, Else, Print,
+    Sign(&'static str),        // + - * / < > == ! = ; ( ) { }
+    End,
+}
+
+#[derive(Debug, PartialEq)]
+struct Error {
+    line: usize,
+    what: String,
+}
+
+/// Each token with its line, and `End` at the end.
+fn lex(source: &str) -> Result<Vec<(Token<'_>, usize)>, Error> {
+    todo!()
+}
+
+fn main() {
+}
+>>> tests
+fn t(s: &str) -> Vec<Token<'_>> { lex(s).unwrap().into_iter().map(|x| x.0).collect() }
+#[test] fn a_statement() { use Token::*; assert_eq!(t("let x1 = 2.5;"), [Let, Name("x1"), Sign("="), Number(2.5), Sign(";"), End]); }
+#[test] fn two_letter_signs() { use Token::*; assert_eq!(t("a==b=c"), [Name("a"), Sign("=="), Name("b"), Sign("="), Name("c"), End]); }
+#[test] fn keywords_are_whole_words() { assert_eq!(t("letter")[0], Token::Name("letter")); }
+#[test] fn comments_and_lines() { let l = lex("a // let let\n\nb").unwrap(); assert_eq!(l.iter().map(|x| x.1).collect::<Vec<_>>(), [1, 3, 3]); }
+#[test] fn unknown_characters() { assert_eq!(lex("a\n $").unwrap_err().line, 2); }
+>>> hints
+- Keep the `rest: &str` and cut pieces off the front, as with your `Cursor`.
+- For signs: go through a list in which `==` comes before `=`, and test `rest.starts_with(sign)`.
+>>> solution
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Token<'a> {
+    Number(f64),
+    Name(&'a str),
+    Let, While, If, Else, Print,
+    Sign(&'static str),        // + - * / < > == ! = ; ( ) { }
+    End,
+}
+
+#[derive(Debug, PartialEq)]
+struct Error {
+    line: usize,
+    what: String,
+}
+
+const SIGNS: [&str; 15] = ["==", "+", "-", "*", "/", "<", ">", "!", "=", ";", "(", ")", "{", "}", ","];
+
+/// Each token with its line, and `End` at the end.
+fn lex(source: &str) -> Result<Vec<(Token<'_>, usize)>, Error> {
+    let mut out = Vec::new();
+    let mut line = 1;
+    let mut rest = source;
+    while let Some(c) = rest.chars().next() {
+        let len = if c == '\n' {
+            line += 1;
+            1
+        } else if c.is_whitespace() {
+            c.len_utf8()
+        } else if rest.starts_with("//") {
+            rest.find('\n').unwrap_or(rest.len())
+        } else if c.is_ascii_digit() {
+            let len = rest.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(rest.len());
+            let n = rest[..len].parse().map_err(|_| Error { line, what: format!("{} is not a number", &rest[..len]) })?;
+            out.push((Token::Number(n), line));
+            len
+        } else if c.is_alphabetic() || c == '_' {
+            let len = rest.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(rest.len());
+            let token = match &rest[..len] {
+                "let" => Token::Let,
+                "while" => Token::While,
+                "if" => Token::If,
+                "else" => Token::Else,
+                "print" => Token::Print,
+                name => Token::Name(name),
+            };
+            out.push((token, line));
+            len
+        } else if let Some(sign) = SIGNS.iter().find(|s| rest.starts_with(**s)) {
+            out.push((Token::Sign(sign), line));
+            sign.len()
+        } else {
+            return Err(Error { line, what: format!("{c:?} means nothing here") });
+        };
+        rest = &rest[len..];
+    }
+    out.push((Token::End, line));
+    Ok(out)
+}
+
+fn main() {
+}
+--- task | enum | Expressions become instructions
+The machine has a **stack**. `Push(2.0)` puts a number on it, and `Mul` takes two off and puts the product back. So `1 + 2 * 3` becomes: `Push 1, Push 2, Push 3, Mul, Add`.
+
+`compile_expr` reads one expression and appends instructions to `code`. The trick for precedence is called *Pratt parsing*: each operator has a strength, and the function goes on reading only as long as the next operator is stronger than what it was called with.
+
+From weak to strong: `== < >`, then `+ -`, then `* /`, then the prefixes `-` and `!`. Equal strength groups to the left. True is 1 and false is 0.
+>>> add
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Op {
+    Push(f64),
+    Add, Sub, Mul, Div,
+    Less, More, Same,
+    Negate, Not,
+    Load(usize),               // these four are needed in the next stage
+    Store(usize),
+    Print,
+    Jump(usize),
+    JumpIfFalse(usize),
+}
+
+struct Compiler<'a> {
+    tokens: Vec<(Token<'a>, usize)>,
+    at: usize,
+    code: Vec<Op>,
+}
+
+impl<'a> Compiler<'a> {
+    fn new(source: &'a str) -> Result<Self, Error> {
+        Ok(Compiler { tokens: lex(source)?, at: 0, code: Vec::new() })
+    }
+    fn peek(&self) -> Token<'a> {
+        self.tokens[self.at].0
+    }
+    fn fail<T>(&self, what: impl Into<String>) -> Result<T, Error> {
+        Err(Error { line: self.tokens[self.at].1, what: what.into() })
+    }
+    fn expr(&mut self, strength: u8) -> Result<(), Error> {
+        todo!()
+    }
+}
+
+/// Runs code made of a single expression and returns the result.
+fn calculate(code: &[Op]) -> Option<f64> {
+    todo!()
+}
+>>> tests
+fn code(s: &str) -> Vec<Op> { let mut c = Compiler::new(s).unwrap(); c.expr(0).unwrap(); assert_eq!(c.peek(), Token::End, "it stopped too early"); c.code }
+fn v(s: &str) -> f64 { calculate(&code(s)).unwrap() }
+#[test] fn the_right_order() { use Op::*; assert_eq!(code("1 + 2 * 3"), [Push(1.0), Push(2.0), Push(3.0), Mul, Add]); }
+#[test] fn precedence() { assert_eq!(v("1 + 2 * 3"), 7.0); assert_eq!(v("(1 + 2) * 3"), 9.0); assert_eq!(v("2 * 3 + 4 * 5"), 26.0); assert_eq!(v("1 + 1 == 2"), 1.0); }
+#[test] fn to_the_left() { assert_eq!(v("10 - 3 - 2"), 5.0); assert_eq!(v("16 / 4 / 2"), 2.0); }
+#[test] fn prefixes() { assert_eq!(v("-2 * -3"), 6.0); assert_eq!(v("--4"), 4.0); assert_eq!(v("!(1 > 2)"), 1.0); assert_eq!(v("-2 + 5"), 3.0); }
+#[test] fn mistakes() { for s in ["", "1 +", "(1", "* 2", ")"] { let mut c = Compiler::new(s).unwrap(); assert!(c.expr(0).is_err(), "{s:?} was accepted"); } }
+#[test] fn very_deep_nesting() { let s = format!("{}1{}", "(".repeat(100_000), ")".repeat(100_000)); assert!(Compiler::new(&s).unwrap().expr(0).is_err(), "deep nesting should be an error"); }
+>>> hints
+- First the beginning: a number, a parenthesis (`expr(0)`, then `)`), or a prefix (`expr(7)`, then `Negate`).
+- Then a loop: look at the next operator. If its strength isn't **greater** than `strength`, stop. Otherwise move past it, call `expr(its strength)`, and append its instruction.
+- For the depth, count up in a field when entering `expr` and down when leaving.
+>>> more
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Op {
+    Push(f64),
+    Add, Sub, Mul, Div,
+    Less, More, Same,
+    Negate, Not,
+    Load(usize),               // these four are needed in the next stage
+    Store(usize),
+    Print,
+    Jump(usize),
+    JumpIfFalse(usize),
+}
+
+struct Compiler<'a> {
+    tokens: Vec<(Token<'a>, usize)>,
+    at: usize,
+    code: Vec<Op>,
+    depth: usize,
+}
+
+/// How strongly an operator binds, and what it becomes.
+fn infix(t: Token) -> Option<(u8, Op)> {
+    let Token::Sign(sign) = t else { return None };
+    Some(match sign {
+        "==" => (1, Op::Same),
+        "<" => (1, Op::Less),
+        ">" => (1, Op::More),
+        "+" => (3, Op::Add),
+        "-" => (3, Op::Sub),
+        "*" => (5, Op::Mul),
+        "/" => (5, Op::Div),
+        _ => return None,
+    })
+}
+
+impl<'a> Compiler<'a> {
+    fn new(source: &'a str) -> Result<Self, Error> {
+        Ok(Compiler { tokens: lex(source)?, at: 0, code: Vec::new(), depth: 0 })
+    }
+    fn peek(&self) -> Token<'a> {
+        self.tokens[self.at].0
+    }
+    fn next(&mut self) -> Token<'a> {
+        let t = self.peek();
+        if t != Token::End {
+            self.at += 1;
+        }
+        t
+    }
+    fn fail<T>(&self, what: impl Into<String>) -> Result<T, Error> {
+        Err(Error { line: self.tokens[self.at].1, what: what.into() })
+    }
+    fn expect(&mut self, sign: &'static str) -> Result<(), Error> {
+        if self.peek() != Token::Sign(sign) {
+            return self.fail(format!("{sign:?} was expected, not {:?}", self.peek()));
+        }
+        self.at += 1;
+        Ok(())
+    }
+
+    fn expr(&mut self, strength: u8) -> Result<(), Error> {
+        if self.depth == 200 {
+            return self.fail("this is nested too deeply");
+        }
+        self.depth += 1;
+        self.start()?;
+        while let Some((s, op)) = infix(self.peek()) {
+            if s <= strength {
+                break;
+            }
+            self.at += 1;
+            self.expr(s)?;
+            self.code.push(op);
+        }
+        self.depth -= 1;
+        Ok(())
+    }
+
+    /// What an expression can begin with.
+    fn start(&mut self) -> Result<(), Error> {
+        match self.peek() {
+            Token::Number(n) => {
+                self.at += 1;
+                self.code.push(Op::Push(n));
+            }
+            Token::Sign("(") => {
+                self.at += 1;
+                self.expr(0)?;
+                self.expect(")")?;
+            }
+            Token::Sign("-") => {
+                self.at += 1;
+                self.expr(7)?;
+                self.code.push(Op::Negate);
+            }
+            Token::Sign("!") => {
+                self.at += 1;
+                self.expr(7)?;
+                self.code.push(Op::Not);
+            }
+            other => return self.fail(format!("a value was expected, not {other:?}")),
+        }
+        Ok(())
+    }
+}
+
+/// One step of pure arithmetic on the stack. `None` if there's too little on it.
+fn arithmetic(op: Op, stack: &mut Vec<f64>) -> Option<()> {
+    let b = stack.pop()?;
+    let result = match op {
+        Op::Negate => -b,
+        Op::Not => (b == 0.0) as u8 as f64,
+        _ => {
+            let a = stack.pop()?;
+            match op {
+                Op::Add => a + b,
+                Op::Sub => a - b,
+                Op::Mul => a * b,
+                Op::Div => a / b,
+                Op::Less => (a < b) as u8 as f64,
+                Op::More => (a > b) as u8 as f64,
+                Op::Same => (a == b) as u8 as f64,
+                _ => return None,
+            }
+        }
+    };
+    stack.push(result);
+    Some(())
+}
+
+/// Runs code made of a single expression and returns the result.
+fn calculate(code: &[Op]) -> Option<f64> {
+    let mut stack = Vec::new();
+    for op in code {
+        match op {
+            Op::Push(n) => stack.push(*n),
+            op => arithmetic(*op, &mut stack)?,
+        }
+    }
+    stack.pop()
+}
+>>> why
+There's no tree anywhere. The parser writes down the instructions in the very order in which the machine needs them. Lua's compiler does the same.
+--- task | match | Variables and loops
+Now the whole language. Variables get a **number** when compiling. At run time there are no names any more, only a list of places.
+
+- `let x = …;` creates one, `x = …;` changes one. An unknown name is a compile error with its line.
+- A block `{ … }` has a scope of its own: whatever `let` creates in it is gone afterwards.
+- `print …;`, `if … { } else { }`, `while … { }`
+
+`run` returns what was printed, one entry for each `print`. After a million steps it gives up with an error, so that an endless loop does no harm.
+>>> add
+/// Compiles a whole program.
+fn compile(source: &str) -> Result<Vec<Op>, Error> {
+    todo!()
+}
+
+fn run(code: &[Op]) -> Result<Vec<f64>, String> {
+    todo!()
+}
+>>> tests
+fn go(s: &str) -> Vec<f64> { run(&compile(s).unwrap()).unwrap() }
+#[test] fn printing_and_variables() { assert_eq!(go("let a = 2; let b = a * 3; a = a + b; print a; print b;"), [8.0, 6.0]); }
+#[test] fn deciding() { assert_eq!(go("let a = 5; if a > 3 { print 1; } else { print 2; } if a == 0 { print 3; } print 4;"), [1.0, 4.0]); assert_eq!(go("if 0 { print 1; } else { print 2; }"), [2.0]); }
+#[test] fn fibonacci() { assert_eq!(go("let n = 10; let a = 0; let b = 1; while n > 0 { print a; let next = a + b; a = b; b = next; n = n - 1; }"), [0.0, 1.0, 1.0, 2.0, 3.0, 5.0, 8.0, 13.0, 21.0, 34.0]); }
+#[test] fn blocks_have_their_own_names() { assert_eq!(go("let a = 1; if 1 { let a = 2; print a; a = 3; } print a;"), [2.0, 1.0]); assert!(compile("if 1 { let b = 2; } print b;").is_err()); }
+#[test] fn compile_errors() { assert_eq!(compile("let a = 1;\nprint c;").unwrap_err().line, 2); for s in ["x = 1;", "let = 1;", "print 1", "while 1 { print 1;", "}", "let a = a;"] { assert!(compile(s).is_err(), "{s:?} was accepted"); } }
+#[test] fn endless_loops_end() { assert!(run(&compile("while 1 { }").unwrap()).is_err()); }
+#[test] fn nested_loops() { assert_eq!(go("let i = 0; let sum = 0; while i < 3 { let j = 0; while j < 4 { sum = sum + 1; j = j + 1; } i = i + 1; } print sum;"), [12.0]); }
+>>> hints
+- `names: Vec<&'a str>` in the compiler. The place is the position, and you search from the back, so that inner names win. At the end of a block, `names.truncate(old_length)`.
+- Jumping forwards: append `JumpIfFalse(0)` as a placeholder, remember its position, compile the block, and then enter the right target (`code.len()`).
+- `let a = a;`: compile the value **before** you add the name.
+- The machine: `let mut at = 0; while let Some(op) = code.get(at) { at += 1; match op { … } }`
+>>> edit
+    depth: usize,⏎}⏎⏎/// How ⇒     depth: usize,⏎    names: Vec<&'a str>,       // a variable's place is its position here⏎}⏎⏎/// How
+code: Vec::new(), depth: 0 }) ⇒ code: Vec::new(), depth: 0, names: Vec::new() })
+            Token::Sign("(") => {⏎                self.at += 1;⏎                self.expr(0)?; ⇒             Token::Name(name) => {⏎                let place = self.place(name)?;⏎                self.at += 1;⏎                self.code.push(Op::Load(place));⏎            }⏎            Token::Sign("(") => {⏎                self.at += 1;⏎                self.expr(0)?;
+>>> more
+impl<'a> Compiler<'a> {
+    /// The innermost variable of that name.
+    fn place(&self, name: &str) -> Result<usize, Error> {
+        match self.names.iter().rposition(|n| *n == name) {
+            Some(i) => Ok(i),
+            None => self.fail(format!("there is no variable {name:?} here")),
+        }
+    }
+
+    fn block(&mut self) -> Result<(), Error> {
+        self.expect("{")?;
+        let outside = self.names.len();
+        while self.peek() != Token::Sign("}") {
+            self.statement()?;
+        }
+        self.at += 1;
+        self.names.truncate(outside);
+        Ok(())
+    }
+
+    /// Appends a jump whose target isn't known yet.
+    fn hole(&mut self, op: Op) -> usize {
+        self.code.push(op);
+        self.code.len() - 1
+    }
+
+    fn statement(&mut self) -> Result<(), Error> {
+        match self.next() {
+            Token::Let => {
+                let Token::Name(name) = self.next() else {
+                    return self.fail("let needs a name");
+                };
+                self.expect("=")?;
+                self.expr(0)?;
+                self.names.push(name);
+                self.code.push(Op::Store(self.names.len() - 1));
+                self.expect(";")
+            }
+            Token::Name(name) => {
+                self.at -= 1;
+                let place = self.place(name)?;
+                self.at += 1;
+                self.expect("=")?;
+                self.expr(0)?;
+                self.code.push(Op::Store(place));
+                self.expect(";")
+            }
+            Token::Print => {
+                self.expr(0)?;
+                self.code.push(Op::Print);
+                self.expect(";")
+            }
+            Token::If => {
+                self.expr(0)?;
+                let skip = self.hole(Op::JumpIfFalse(0));
+                self.block()?;
+                if self.peek() == Token::Else {
+                    self.at += 1;
+                    let end = self.hole(Op::Jump(0));
+                    self.code[skip] = Op::JumpIfFalse(self.code.len());
+                    self.block()?;
+                    self.code[end] = Op::Jump(self.code.len());
+                } else {
+                    self.code[skip] = Op::JumpIfFalse(self.code.len());
+                }
+                Ok(())
+            }
+            Token::While => {
+                let start = self.code.len();
+                self.expr(0)?;
+                let out = self.hole(Op::JumpIfFalse(0));
+                self.block()?;
+                self.code.push(Op::Jump(start));
+                self.code[out] = Op::JumpIfFalse(self.code.len());
+                Ok(())
+            }
+            other => self.fail(format!("a statement can't begin with {other:?}")),
+        }
+    }
+}
+
+/// Compiles a whole program.
+fn compile(source: &str) -> Result<Vec<Op>, Error> {
+    let mut c = Compiler::new(source)?;
+    while c.peek() != Token::End {
+        c.statement()?;
+    }
+    Ok(c.code)
+}
+
+fn run(code: &[Op]) -> Result<Vec<f64>, String> {
+    let mut stack: Vec<f64> = Vec::new();
+    let mut places: Vec<f64> = Vec::new();
+    let mut printed = Vec::new();
+    let mut at = 0;
+    for _ in 0..1_000_000 {
+        let Some(&op) = code.get(at) else { return Ok(printed) };
+        at += 1;
+        let empty = || format!("the stack is empty at instruction {}", at - 1);
+        match op {
+            Op::Push(n) => stack.push(n),
+            Op::Load(i) => stack.push(places[i]),
+            Op::Store(i) => {
+                if places.len() <= i {
+                    places.resize(i + 1, 0.0);
+                }
+                places[i] = stack.pop().ok_or_else(empty)?;
+            }
+            Op::Print => printed.push(stack.pop().ok_or_else(empty)?),
+            Op::Jump(to) => at = to,
+            Op::JumpIfFalse(to) => {
+                if stack.pop().ok_or_else(empty)? == 0.0 {
+                    at = to;
+                }
+            }
+            op => arithmetic(op, &mut stack).ok_or_else(empty)?,
+        }
+    }
+    Err("it ran for a million steps and didn't finish".into())
+}
+--- review
+A language with variables, decisions and loops can in principle calculate **everything** that can be calculated. What's missing is comfort. Good next steps, in order: functions with parameters (a second stack, for return addresses), text as values (`f64` becomes an `enum Value`), and error messages that quote the line.
+
+**A question about speed:** profile the machine in the Bench with a loop of a million rounds. The time will be in the `match` of `run`. That is why Python and Lua spend so much effort on exactly that spot, and why a JIT compiler writes real machine code instead.
+
+**In real life** Rust itself was first compiled by a compiler written in another language, OCaml. Later it was written in Rust. Could your language compile itself one day? What would it need?
+
+=== arena | An arena
+able: write a sound unsafe abstraction and argue why nobody can misuse it
+needs: be
+--- brief
+Sometimes a program makes a hundred thousand small things and throws them all away together: the nodes of a syntax tree, the objects of one frame in a game. Asking the system for memory each time is slow.
+
+An **arena** fetches a large block and hands out pieces of it, simply by moving a number forwards. Nothing is freed individually. When the arena goes, everything goes.
+
+```let arena = Arena::new();
+let a: &mut Node = arena.alloc(Node { … });
+let b: &mut Node = arena.alloc(Node { … });    // a stays valid!```
+
+This is where you write `unsafe` that others will rely on. The question isn't only whether it works. The question is: **can anyone cause harm using only safe code?**
+--- think
+- `alloc` takes `&self` and returns `&mut T`. Several of those exist at once. Why is that still allowed here?
+- What happens to the references if the block is full and a larger one is needed? What must *not* happen to the old block?
+- Someone puts a `String` in the arena. Who frees its letters?
+--- task | layout | Places in the block
+First only the arithmetic, with no pointers at all. `Bump` manages a block of `size` bytes whose first address is `base`. `place` returns the offset for a piece with the given layout, or `None` if there's no room. The resulting **address** must be aligned.
+>>> code
+use std::alloc::Layout;
+
+struct Bump {
+    base: usize,
+    size: usize,
+    used: usize,
+}
+
+impl Bump {
+    fn place(&mut self, layout: Layout) -> Option<usize> {
+        todo!()
+    }
+}
+
+fn main() {
+}
+>>> tests
+fn l(size: usize, align: usize) -> Layout { Layout::from_size_align(size, align).unwrap() }
+#[test] fn one_after_another() { let mut b = Bump { base: 4096, size: 100, used: 0 }; assert_eq!(b.place(l(3, 1)), Some(0)); assert_eq!(b.place(l(5, 1)), Some(3)); assert_eq!(b.place(l(4, 1)), Some(8)); }
+#[test] fn aligned() { let mut b = Bump { base: 4096, size: 100, used: 1 }; assert_eq!(b.place(l(8, 8)), Some(8)); assert_eq!(b.place(l(1, 1)), Some(16)); assert_eq!(b.place(l(4, 4)), Some(20)); }
+#[test] fn it_is_the_address_that_counts() { let mut b = Bump { base: 1001, size: 100, used: 0 }; let at = b.place(l(4, 8)).unwrap(); assert_eq!((1001 + at) % 8, 0); }
+#[test] fn exactly_full() { let mut b = Bump { base: 0, size: 16, used: 0 }; assert_eq!(b.place(l(16, 8)), Some(0)); assert_eq!(b.place(l(1, 1)), None); assert_eq!(b.place(l(0, 1)), Some(16)); }
+#[test] fn a_refusal_changes_nothing() { let mut b = Bump { base: 0, size: 16, used: 3 }; assert_eq!(b.place(l(100, 8)), None); assert_eq!(b.used, 3); }
+#[test] fn huge_sizes() { let mut b = Bump { base: usize::MAX - 20, size: 10, used: 5 }; assert_eq!(b.place(l(isize::MAX as usize - 63, 64)), None); }
+>>> hints
+- Alignments are powers of two. `usize` has `checked_next_multiple_of`.
+- Every addition could overflow, so use `checked_add`.
+>>> solution
+use std::alloc::Layout;
+
+struct Bump {
+    base: usize,
+    size: usize,
+    used: usize,
+}
+
+impl Bump {
+    fn place(&mut self, layout: Layout) -> Option<usize> {
+        let address = self.base.checked_add(self.used)?.checked_next_multiple_of(layout.align())?;
+        let start = address - self.base;
+        let end = start.checked_add(layout.size())?;
+        if end > self.size {
+            return None;
+        }
+        self.used = end;
+        Some(start)
+    }
+}
+
+fn main() {
+}
+>>> why
+It's worth separating the arithmetic from the pointers. This part is entirely safe and tested down to the edges, and the unsafe part becomes tiny.
+--- task | rawptr | The arena itself
+Now with real memory. If a block is full, a new one is added, twice as large. **Old blocks stay where they are**, because references point into them.
+
+For now only for types that need no `drop`: check with `std::mem::needs_drop::<T>()` and panic otherwise. Each `unsafe` gets a `// SAFETY:` comment.
+>>> add
+use std::alloc::{alloc, dealloc, handle_alloc_error};
+use std::cell::RefCell;
+
+struct Block {
+    ptr: *mut u8,
+    layout: Layout,
+    bump: Bump,
+}
+
+#[derive(Default)]
+struct Arena {
+    blocks: RefCell<Vec<Block>>,
+}
+
+impl Arena {
+    fn new() -> Self {
+        Arena::default()
+    }
+    #[allow(clippy::mut_from_ref)]        // each call returns a different place
+    fn alloc<T>(&self, value: T) -> &mut T {
+        todo!()
+    }
+}
+>>> tests
+#[test] fn many_at_once() { let a = Arena::new(); let mut v: Vec<&mut u64> = (0..10_000).map(|n| a.alloc(n)).collect(); for x in &mut v { **x += 1; } assert!(v.iter().enumerate().all(|(i, x)| **x == i as u64 + 1), "values have overwritten each other"); }
+#[test] fn mixed_types() { let a = Arena::new(); for i in 0..500u32 { let b = a.alloc(i as u8); let q = a.alloc(i as u128); let t = a.alloc((i, 'x')); assert_eq!(&raw const *q as usize % align_of::<u128>(), 0); assert_eq!((*b, *q, *t), (i as u8, i as u128, (i, 'x'))); } }
+#[test] fn larger_than_a_block() { let a = Arena::new(); let big = a.alloc([7u8; 100_000]); let small = a.alloc(1u8); assert_eq!((big[99_999], *small), (7, 1)); }
+#[test] fn linked_nodes() { struct N<'a> { v: i32, next: Option<&'a N<'a>> } let a = Arena::new(); let mut head: Option<&N> = None; for v in 0..1000 { head = Some(a.alloc(N { v, next: head })); } let mut sum = 0; while let Some(n) = head { sum += n.v; head = n.next; } assert_eq!(sum, 499_500); }
+#[test] fn zero_sized() { let a = Arena::new(); for _ in 0..10 { a.alloc(()); } }
+#[test] fn few_requests_to_the_system() { let a = Arena::new(); for n in 0..100_000u64 { a.alloc(n); } assert!(a.blocks.borrow().len() < 16, "{} blocks", a.blocks.borrow().len()); }
+#[test] fn justified() { let own = include_str!(file!()).split("#[cfg(test)]").next().unwrap(); assert!(own.matches("SAFETY").count() >= 3, "each unsafe block needs its reason"); assert!(own.contains("dealloc("), "the blocks are never returned"); }
+>>> hints
+- `alloc`: ask the last block. If it says `None`, add a block of at least `layout.size() + layout.align()` bytes, and ask again.
+- Then `ptr.add(offset).cast::<T>()`, `write(value)` and `&mut *p`.
+- `Drop` for `Block` returns the memory. The arena then needs no `Drop` of its own.
+- Never ask for a block of size 0.
+>>> more
+use std::alloc::{alloc, dealloc, handle_alloc_error};
+use std::cell::RefCell;
+
+struct Block {
+    ptr: *mut u8,
+    layout: Layout,
+    bump: Bump,
+}
+
+impl Block {
+    fn new(size: usize) -> Block {
+        let layout = Layout::from_size_align(size, 16).expect("no block is that large");
+        assert!(size > 0);
+        // SAFETY: the size isn't zero.
+        let ptr = unsafe { alloc(layout) };
+        if ptr.is_null() {
+            handle_alloc_error(layout);
+        }
+        Block { ptr, layout, bump: Bump { base: ptr as usize, size, used: 0 } }
+    }
+}
+
+impl Drop for Block {
+    fn drop(&mut self) {
+        // SAFETY: ptr came from alloc with this very layout, and a
+        // block is dropped only once.
+        unsafe { dealloc(self.ptr, self.layout) };
+    }
+}
+
+#[derive(Default)]
+struct Arena {
+    blocks: RefCell<Vec<Block>>,
+}
+
+impl Arena {
+    fn new() -> Self {
+        Arena::default()
+    }
+
+    /// A place for `layout` that nobody else has or will be given.
+    fn place(&self, layout: Layout) -> *mut u8 {
+        let mut blocks = self.blocks.borrow_mut();
+        if let Some(b) = blocks.last_mut() {
+            if let Some(at) = b.bump.place(layout) {
+                // SAFETY: place() only returns offsets inside the block.
+                return unsafe { b.ptr.add(at) };
+            }
+        }
+        let double = blocks.last().map_or(1024, |b| b.layout.size() * 2);
+        let mut b = Block::new(double.max(layout.size() + layout.align()));
+        let at = b.bump.place(layout).expect("the new block is large enough");
+        // SAFETY: as above.
+        let p = unsafe { b.ptr.add(at) };
+        blocks.push(b);
+        p
+    }
+
+    #[allow(clippy::mut_from_ref)]        // each call returns a different place
+    fn alloc<T>(&self, value: T) -> &mut T {
+        assert!(!std::mem::needs_drop::<T>(), "this type would have to be dropped");
+        let p = self.place(Layout::new::<T>()).cast::<T>();
+        // SAFETY: p is aligned, large enough for a T, and given to nobody
+        // else. The block neither moves nor goes away while `self` is
+        // borrowed, and the returned reference borrows `self`.
+        unsafe {
+            p.write(value);
+            &mut *p
+        }
+    }
+}
+>>> why
+The `Vec<Block>` may move when it grows, but the *blocks* it points at don't. If the bytes were directly in a `Vec<u8>`, the first growth would leave every reference dangling: the picture from "Many readers or one writer".
+--- task | raii | Dropping what needs it
+Now everything is allowed in: `String`, `Vec`, `Rc`. When the arena goes, each value must be dropped **exactly once**, the newest first. Types without `drop` should still cost nothing extra.
+>>> tests
+use std::rc::Rc; use std::cell::Cell;
+#[test] fn strings_are_welcome() { let a = Arena::new(); let v: Vec<&mut String> = (0..300).map(|i| a.alloc(format!("text {i}"))).collect(); v.into_iter().for_each(|s| s.push('!')); }
+#[test] fn dropped_exactly_once() { let r = Rc::new(()); { let a = Arena::new(); for _ in 0..500 { a.alloc(r.clone()); } assert_eq!(Rc::strong_count(&r), 501); } assert_eq!(Rc::strong_count(&r), 1); }
+#[test] fn the_newest_first() { struct D<'a>(u8, &'a RefCell<Vec<u8>>); impl Drop for D<'_> { fn drop(&mut self) { self.1.borrow_mut().push(self.0); } } let log = RefCell::new(vec![]); { let a = Arena::new(); for i in 0..4 { a.alloc(D(i, &log)); } } assert_eq!(*log.borrow(), [3, 2, 1, 0]); }
+#[test] fn changed_values_are_dropped_too() { let n = Rc::new(Cell::new(0)); struct C(Rc<Cell<i32>>); impl Drop for C { fn drop(&mut self) { self.0.set(self.0.get() + 1); } } { let a = Arena::new(); let x = a.alloc(C(n.clone())); *x = C(n.clone()); assert_eq!(n.get(), 1); } assert_eq!(n.get(), 2); }
+#[test] fn numbers_still_work() { let a = Arena::new(); let x = a.alloc(5); *x += 1; assert_eq!(*x, 6); }
+>>> hints
+- Keep a list for clean-up: `drops: RefCell<Vec<(*mut u8, unsafe fn(*mut u8))>>`.
+- A small generic function makes one entry per type: `unsafe fn drop_it<T>(p: *mut u8) { unsafe { p.cast::<T>().drop_in_place() } }`
+- `impl Drop for Arena` goes through the list backwards. After that, the blocks are dropped by themselves, because fields go after the `drop` of the whole.
+>>> edit
+struct Arena {⏎    blocks: RefCell<Vec<Block>>,⏎} ⇒ struct Arena {⏎    blocks: RefCell<Vec<Block>>,⏎    /// Values that must be dropped, and how.⏎    drops: RefCell<Vec<(*mut u8, unsafe fn(*mut u8))>>,⏎}
+        assert!(!std::mem::needs_drop::<T>(), "this type would have to be dropped");⏎ ⇒ 
+            p.write(value);⏎            &mut *p⏎        } ⇒             p.write(value);⏎            if std::mem::needs_drop::<T>() {⏎                self.drops.borrow_mut().push((p.cast(), drop_it::<T>));⏎            }⏎            &mut *p⏎        }
+>>> more
+/// # Safety
+/// `p` must point to a live `T` that is never used again.
+unsafe fn drop_it<T>(p: *mut u8) {
+    // SAFETY: promised by the caller.
+    unsafe { p.cast::<T>().drop_in_place() }
+}
+
+impl Drop for Arena {
+    fn drop(&mut self) {
+        while let Some((p, f)) = self.drops.get_mut().pop() {
+            // SAFETY: the entry was made by alloc with the matching type.
+            // All references have ended, since they borrowed the arena,
+            // and each entry is taken from the list only once.
+            unsafe { f(p) };
+        }
+    }
+}
+--- review
+There's one subtle hole left, and it's honest to name it. A value could contain a reference to something that lives in the arena too, or that dies just before the arena does, and read it in its own `drop`. Rust's *drop check* protects you against that only if it knows that your arena owns values of type `T`. Your `Arena` hides the types in raw pointers. Because `alloc` takes any `T`, even one with short-lived borrows, safe code can build such a case:
+
+```let a = Arena::new();
+let s = String::from("x");
+a.alloc(PrintOnDrop(&s));      // s is dropped before a```
+
+The solution in the crate `typed-arena` is to give the arena the type: `Arena<T>` with a `PhantomData<T>` inside. Then the compiler rejects this program. The crate `bumpalo` takes the other way, and simply never drops anything.
+
+**This is what professional `unsafe` looks like**: not the clever trick, but the question *"which safe program breaks this?"*, asked until you find no more. The tool `Miri` helps with it, by running tests on a machine that notices undefined behaviour. It's too large for this app. On a computer it's `cargo miri test`.

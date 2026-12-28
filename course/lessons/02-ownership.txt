@@ -1,0 +1,404 @@
+=== ow-1 | Two places to keep things
+goal: See where values live, and why some need the heap.
+--- say
+A running program keeps its values in two places.
+
+The **stack** is a pile of frames, one for each function that is running. It is extremely fast, because it only ever grows and shrinks at the top. But everything in it needs a size that is known before the program runs.
+
+The **heap** is a large open space. A program asks it for a block of any size, at any time, and gets back the *address* of that block. When the block isn't needed any more, somebody must give it back.
+--- lens
+A number fits in the frame. Text that can grow doesn't. Watch where the letters go.
+???
+fn main() {
+    let n = 42;
+    let mut s = String::from("rust");
+    s.push_str(" fungus");
+    println!("{n} {s}");
+}
+>>> line 3
+`s` itself is small and lives in the frame: an address, a length and a capacity. The letters are in a block on the heap, and the arrow is that address.
+>>> line 4
+The text outgrew its block. `s` asked for a bigger one, carried the letters over and gave the old block back.
+--- say
+A `String` is always those three numbers in the frame, 24 bytes, whether the text is one letter or a whole book. Remember this picture. Nearly everything about ownership follows from it.
+--- predict | heap
+?? `let s = String::from("a very long novel…")`. What is in `main`'s stack frame?
+* An address, a length and a capacity
+- All the letters :: Those are in the heap block that the address points to.
+- Nothing, it is all on the heap :: Something has to remember where the block is.
+>>> why
+The frame holds a small, fixed-size handle. The heap holds the contents.
+--- say
+# Who gives it back?
+Every language has to answer this one question: **who returns the heap block, and when?**
+
+- In C, *you* do, by hand. Forget, and memory leaks. Do it twice, or use the block afterwards, and strangers can take over your program.
+- In Java, Python or Go, a *garbage collector* runs beside your program, looking for blocks nobody uses. It is safe, but it takes time and memory, at moments you don't choose.
+- In Rust, the *compiler* works it out before the program runs, and puts the return in exactly the right place.
+
+The rest of this chapter is how it can possibly know.
+--- predict | heap
+?? Which of these must have its contents on the heap?
+* Text typed in by a user
+- The number 7, as an `i32` :: Four bytes, always. It sits right in the frame.
+- `true` :: One byte, always.
+>>> why
+Nobody knows how long the user's text will be until they have typed it, so there is no fixed size to reserve in the frame.
+
+=== ow-2 | One owner
+goal: Know exactly when a value is freed, and by whom.
+--- say
+Rust's answer fits in two sentences.
+
+**Every value has exactly one owner.** An owner is a variable, or something a variable contains.
+
+**When the owner goes out of scope, the value is dropped,** and its heap memory is given back.
+--- lens
+Keep your eye on the closing brace on line 6.
+???
+fn main() {
+    let outer = String::from("stays");
+    {
+        let inner = String::from("goes");
+        println!("{inner}");
+    }
+    println!("{outer}");
+}
+>>> line 4
+`inner` owns its text. It lives in the inner scope.
+--- say
+You never wrote "free this". You didn't have to. The compiler saw that `inner` ends at that brace and put the return there. No collector, no pause, and no way to forget.
+--- order | drop
+`drop` runs at the end of a scope. Build a program that prints `in` and then `out`.
+???
+fn main() {
+    {
+        let s = String::from("in");
+        println!("{s}");
+    }
+    println!("out");
+}
+>>> decoys
+    free(s);
+    println!("{s}");
+>>> why
+There is no `free` in everyday Rust. And after the inner brace there is no `s` to print.
+--- say
+# In reverse
+When several values leave a scope together, they are dropped in **reverse** order of declaration, like clearing a pile from the top. We can watch it happen by giving a type some last words. Never mind the syntax for now.
+--- predict | drop
+struct Bell(&'static str);
+impl Drop for Bell {
+    fn drop(&mut self) { print!("{} ", self.0); }
+}
+
+fn main() {
+    let _a = Bell("first");
+    let _b = Bell("second");
+    print!("main ");
+}
+?? What does this print?
+* main second first
+- main first second :: Last in, first out.
+- first second main :: Drops happen when the owners leave their scope, at the end.
+>>> why
+A later value may depend on an earlier one, never the other way round. So the later one must go first.
+--- verdict | drop
+fn main() {
+    {
+        let secret = String::from("moss");
+    }
+    println!("{secret}");
+}
+= E0425
+>>> why
+`secret` stopped existing at the inner brace, and so did its text. There is nothing to print, and Rust won't let you try.
+--- predict | drop
+?? A function creates a `String`, uses it, and returns a number. When is the text freed?
+* When the function ends
+- When the whole program ends :: That would be a leak.
+- When the garbage collector next runs :: There isn't one.
+>>> why
+The owner was a local variable, and the function's scope ended. The moment is known from the text of the program alone. People call it *deterministic*, and it works for files, locks and connections as well as memory.
+
+=== ow-3 | Moving
+goal: Understand what `let b = a` really does.
+--- say
+Now a small puzzle. `a` owns some text. What should `let b = a;` do?
+
+Copying the small handle is cheap. But then two variables would point at one block, and at the end of the scope *both* would give it back. That is a *double free*, one of the worst bugs there is.
+
+Copying all the text would be safe, but it could be slow, and you might not notice.
+
+Rust does something else.
+--- lens
+Watch the arrow on line 3.
+???
+fn main() {
+    let a = String::from("spore");
+    let b = a;
+    println!("{b}");
+}
+>>> line 2
+`a` owns the text.
+>>> line 3
+The handle was copied into `b`, and **ownership moved with it**. The text didn't go anywhere. `a` isn't its owner any more, so nothing may use `a`, and nothing will be freed twice.
+--- scene | handoff
+There is one owner at every moment. Try it by hand: drag the String around.
+--- verdict | move
+fn main() {
+    let a = String::from("spore");
+    let b = a;
+    println!("{a}");
+}
+= E0382
+>>> why
+Look at the two places in the message. *Value moved here*, on line 3. *Value borrowed here after move*, on line 4. Ownership errors are nearly always a story in two parts: where it went, and where you wanted it afterwards.
+--- predict | move
+?? `let b = a;` where `a` is a `String` holding a million letters. How much is copied?
+* 24 bytes
+- A million bytes :: The letters stay where they are.
+- Nothing at all :: The handle is copied into `b`'s place in the frame.
+>>> why
+A move is always just a copy of the handle, whatever the size of what it points to. Moving is cheap. That is why Rust can make it the default.
+--- verdict | move
+fn main() {
+    let mut a = String::from("old");
+    let b = a;
+    a = String::from("new");
+    println!("{a} {b}");
+}
+= ok
+>>> why
+`a` was empty-handed after line 3, and then it was given a new value to own. A moved-from variable isn't broken. It just has nothing in it until you fill it.
+--- predict | move | concept
+fn main() {
+    let a = String::from("x");
+    let b = a;
+    let c = b;
+    println!("{c}");
+}
+?? What does this print, and how many times is the text freed at the end?
+* x, freed once
+- x, freed three times :: Only an owner frees, and at the end there is one owner.
+- Nothing, it's rejected :: Every use here is of the current owner.
+>>> why
+`c` is the owner at the end, so `c` does the freeing. However many times a value moves, there is one owner, so there is one drop.
+--- task | move | Pass the parcel
+This doesn't compile. Make it print `parcel` once, by changing **one word**. Think about who has the parcel when it is printed.
+>>> code
+fn main() {
+    let first = String::from("parcel");
+    let second = first;
+    let third = second;
+    println!("{first}");
+}
+>>> out
+parcel
+>>> hints
+- Follow the ownership down the lines. Who holds it at the end?
+>>> solution
+fn main() {
+    let first = String::from("parcel");
+    let second = first;
+    let third = second;
+    println!("{third}");
+}
+
+=== ow-4 | Moving through functions
+goal: Follow ownership into a function and back out.
+--- say
+Passing a value to a function is a move, exactly like `let`. The parameter becomes the new owner.
+--- lens
+Step into `eat` and watch the text's last moment.
+???
+fn eat(food: String) {
+    println!("ate {food}");
+}
+
+fn main() {
+    let lunch = String::from("soup");
+    eat(lunch);
+    println!("done");
+}
+>>> line 6
+`lunch` owns the text.
+--- verdict | movefn
+fn eat(food: String) {
+    println!("ate {food}");
+}
+
+fn main() {
+    let lunch = String::from("soup");
+    eat(lunch);
+    eat(lunch);
+}
+= E0382
+>>> why
+The first call took the soup, and the soup was dropped when `eat` ended. You can tell from the signature alone: `food: String` says *I'm keeping this*. You don't have to read the body to know it.
+--- say
+A function can hand ownership back by returning the value. Then the caller's variable becomes the owner.
+--- lens
+???
+fn shout(mut s: String) -> String {
+    s.push('!');
+    s
+}
+
+fn main() {
+    let word = String::from("hey");
+    let word = shout(word);
+    println!("{word}");
+}
+>>> line 8
+The same text went in and came out. Its owner was `word`, then `s`, then a new `word`.
+--- fill | movefn
+ask: Follow the owner all the way. Make it print `ab`.
+out: ab
+chips: &s | s; | b
+fn add_b(mut s: ⟦String⟧) -> String {
+    s.push('b');
+    ⟦s⟧
+}
+
+fn main() {
+    let x = String::from("a");
+    let y = add_b(⟦x⟧);
+    println!("{y}");
+}
+>>> why
+In as `x`, through as `s`, out as `y`. One text, three owners, one after another.
+--- predict | movefn
+?? You read this signature in someone's library: `fn send(message: String)`. What do you know without reading the body?
+* After calling it, you no longer have the message
+- The message is copied :: `String` is never copied on its own. It moves.
+- `send` may change your copy :: You don't have a copy. You gave it away.
+>>> why
+In Rust a signature tells you who is responsible for what. This is one of the great comforts of reading a large Rust codebase.
+--- task | movefn | There and back
+Write `tag`, which takes ownership of a name, puts `#` in front, and gives the result back. Then `main` should print both the tag and its length.
+
+```
+#rust 5```
+
+`format!("#{name}")` makes a new `String`. `.len()` tells you how long it is.
+>>> code
+fn tag(name: String) {
+}
+
+fn main() {
+    let t = tag(String::from("rust"));
+    println!("{} {}", t, t.len());
+}
+>>> out
+#rust 5
+>>> hints
+- The signature must say what comes back: `-> String`.
+- The last line, without a semicolon, is the answer.
+>>> solution
+fn tag(name: String) -> String {
+    format!("#{name}")
+}
+
+fn main() {
+    let t = tag(String::from("rust"));
+    println!("{} {}", t, t.len());
+}
+>>> why
+Handing things over and asking for them back gets tedious quickly. If only you could *lend* something. That is the next chapter.
+
+=== ow-5 | Copies
+goal: Know what is copied quietly, and how to ask for a copy of the rest.
+--- say
+Earlier, `let y = x` with numbers left both usable. Why wasn't that a move?
+
+Because an `i32` is complete in itself. Copying its four bytes gives you a second, independent number. There is no heap block to free twice, so there is no danger, so there is no rule.
+
+Types like that are marked `Copy`: all the numbers, `bool`, `char`, and groups made only of those.
+--- predict | copy
+fn main() {
+    let a = 5;
+    let b = a;
+    println!("{a} {b}");
+}
+?? What happens?
+* 5 5
+- It's rejected, `a` was moved :: `i32` is `Copy`, so `a` stays usable.
+- 0 5 :: Nothing is taken out of `a`.
+>>> why
+For a `Copy` type, `=` copies and both stay good. For everything else, `=` moves.
+--- say
+When you do want a second copy of something on the heap, ask for it by name.
+--- lens
+Two blocks this time, and two owners.
+???
+fn main() {
+    let a = String::from("twin");
+    let b = a.clone();
+    println!("{a} {b}");
+}
+>>> line 3
+`clone` asked for a new block and copied every letter into it. The two are independent now, and each will be freed by its own owner.
+--- say
+`clone` can be expensive, and that is why it has a name: you can see it when you read the code. Rust never copies a heap block behind your back.
+
+Don't be afraid of it while you learn. A clone in the wrong place is a small waste. But when you reach for one to quiet the compiler, stop for a second and ask: *did I really need two?*
+--- verdict | copy
+fn main() {
+    let point = (3, 4);
+    let same = point;
+    println!("{} {}", point.0, same.0);
+}
+= ok
+>>> why
+A pair of numbers is still just numbers, so the pair is `Copy` as well. `(3, 4)` is a *tuple*, and `.0` is its first part.
+--- verdict | copy
+fn main() {
+    let entry = (3, String::from("x"));
+    let same = entry;
+    println!("{}", entry.0);
+    println!("{}", same.1);
+}
+= E0382
+>>> why
+One part of the pair owns heap memory, so the pair as a whole can't be `Copy`. `let same = entry` moved all of it, the number included. A type is only as copyable as its least copyable part.
+--- predict | copy
+?? Which one is `Copy`?
+* `(bool, char)`
+- `Vec<i32>` :: It owns a heap block, even though what is inside is `Copy`.
+- `String` :: The classic example of a type that isn't.
+>>> why
+The test is simple: does it own anything that must be given back? If so, it can't be `Copy`.
+--- task | copy | Keep the original
+`shorten` takes ownership. Without changing `shorten`, make the program print:
+
+```
+mushroom -> mus```
+>>> code
+fn shorten(mut s: String) -> String {
+    s.truncate(3);
+    s
+}
+
+fn main() {
+    let full = String::from("mushroom");
+    let short = shorten(full);
+    println!("{full} -> {short}");
+}
+>>> out
+mushroom -> mus
+>>> hints
+- `shorten` will destroy whatever text you give it. So give it one you can spare.
+>>> solution
+fn shorten(mut s: String) -> String {
+    s.truncate(3);
+    s
+}
+
+fn main() {
+    let full = String::from("mushroom");
+    let short = shorten(full.clone());
+    println!("{full} -> {short}");
+}
+>>> why
+Here you truly needed two texts, so `clone` is the honest answer.

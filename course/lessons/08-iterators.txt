@@ -1,0 +1,529 @@
+=== it-1 | Closures
+goal: Write small functions in place, and know how they capture.
+--- say
+A **closure** is a function without a name, written right where you need it. Its parameters go between bars.
+--- code
+fn main() {
+    let limit = 10;
+    let too_big = |n: i32| n > limit;    // it can see `limit`
+    println!("{} {}", too_big(3), too_big(30));
+
+    let mut words = vec!["fungus", "cap", "gills"];
+    words.sort_by_key(|w| w.len());
+    println!("{words:?}");
+}
+--- say
+What makes it more than a function is that it **captures** the variables around it. How does it hold them? In the three ways you know. It takes the lightest one that its body allows:
+
+- it only reads: a shared borrow
+- it changes something: an exclusive borrow
+- it gives something away: it takes ownership
+--- verdict | closure
+fn main() {
+    let mut count = 0;
+    let mut bump = || count += 1;
+    println!("{count}");
+    bump();
+}
+= E0502
+>>> why
+`bump` holds an exclusive borrow of `count` from the line where it's written until its last use. Reading `count` in between is the aliasing rule again, in a new place. Swap the last two lines and it compiles.
+--- say
+`move` in front tells the closure to take ownership of everything it captures. You need that when it will live longer than the current function: when it is returned, or sent to another thread.
+--- code
+fn adder(n: i32) -> impl Fn(i32) -> i32 {
+    move |x| x + n         // n must come along, because `adder` is about to end
+}
+
+fn main() {
+    let add5 = adder(5);
+    println!("{} {}", add5(1), add5(10));
+}
+--- predict | closure
+fn main() {
+    let mut n = 1;
+    let mut f = move || { n += 10; n };
+    println!("{} {} {}", f(), f(), n);
+}
+?? `n` is an `i32`, which is `Copy`. What does this print?
+* 11 21 1
+- 11 21 21 :: With `move`, the closure got a copy of its own.
+- 11 11 1 :: The closure keeps its `n` from one call to the next.
+>>> why
+`move` moves *or copies*. The closure has an `n` inside it, which it changes, and the outer one never notices. A closure is really a small struct holding what it captured.
+--- task | closure | A counter in a function
+`counter(start, step)` should return a closure. Each call gives the next number: first `start`, then `start + step`, and so on.
+>>> code
+fn counter(start: i32, step: i32) -> impl FnMut() -> i32 {
+    || 0
+}
+
+fn main() {
+    let mut c = counter(5, 2);
+    println!("{} {} {}", c(), c(), c());
+}
+>>> tests
+#[test] fn counts() { let mut c = counter(5, 2); assert_eq!((c(), c(), c()), (5, 7, 9)); }
+#[test] fn each_has_its_own_state() { let mut a = counter(0, 1); let mut b = counter(0, 1); a(); a(); assert_eq!((a(), b()), (2, 0)); }
+>>> hints
+- Keep a `let mut next = start;` outside the closure and change it inside.
+- The closure outlives the function, so it needs `move`.
+>>> solution
+fn counter(start: i32, step: i32) -> impl FnMut() -> i32 {
+    let mut next = start;
+    move || {
+        let now = next;
+        next += step;
+        now
+    }
+}
+
+fn main() {
+    let mut c = counter(5, 2);
+    println!("{} {} {}", c(), c(), c());
+}
+
+=== it-2 | Three kinds of callable
+goal: Accept a closure as a parameter, and ask for the right kind.
+--- say
+Each closure has a type of its own, which has no name. To accept one, use a trait bound. There are three, and they match the three ways of holding things:
+
+- `Fn`: can be called again and again, it only looks
+- `FnMut`: can be called again, but it changes something
+- `FnOnce`: may only work once, it gives something away
+--- code
+fn twice(f: impl Fn(i32) -> i32, x: i32) -> i32 {
+    f(f(x))
+}
+
+fn repeat(n: usize, mut f: impl FnMut()) {
+    for _ in 0..n { f(); }
+}
+
+fn finish(f: impl FnOnce() -> String) {
+    println!("done: {}", f());
+}
+
+fn main() {
+    println!("{}", twice(|x| x * 3, 2));
+    let mut hits = 0;
+    repeat(4, || hits += 1);
+    println!("{hits}");
+    let report = String::from("all well");
+    finish(move || report);          // gives the String away
+}
+--- say
+Each one includes the next: every `Fn` is also an `FnMut`, and every one is an `FnOnce`. So ask for the **least** you need, and you accept the most closures:
+
+- You call it once: `FnOnce`.
+- You call it several times: `FnMut`.
+- You call it from several places at the same time: `Fn`.
+--- predict | fntrait
+?? `Option::map` calls its closure at most once. Which bound does it use?
+* `FnOnce`
+- `Fn` :: That would turn away closures that change or give away what they captured, for no reason.
+- `FnMut` :: Still stricter than needed.
+>>> why
+One call, so the friendliest bound will do. `Vec::retain` calls its closure for each item, so it asks for `FnMut`.
+--- verdict | fntrait
+fn twice(f: impl Fn()) {
+    f();
+    f();
+}
+
+fn main() {
+    let name = String::from("x");
+    twice(move || drop(name));
+}
+= E0507
+>>> why
+The closure gives `name` away, and that can happen only once. It is `FnOnce`, and `twice` wants something it can call repeatedly.
+--- fill | fntrait
+ask: `retry` calls the job until it succeeds, at most `n` times.
+out: Some("up on try 3")
+chips: Fn | FnOnce | None(v)
+fn retry<T>(n: u32, mut job: impl ⟦FnMut() -> Option<T>⟧) -> Option<T> {
+    for _ in 0..n {
+        if let ⟦Some(v)⟧ = ⟦job()⟧ {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn main() {
+    let mut tries = 0;
+    let r = retry(5, || {
+        tries += 1;
+        if tries == 3 { Some(format!("up on try {tries}")) } else { None }
+    });
+    println!("{r:?}");
+}
+>>> why
+It is called several times, and the closure keeps count, so `FnMut` it is.
+--- task | fntrait | Undo
+Build a list of undo steps. `push` stores a closure that changes the text. `undo` takes out the newest one and runs it, and returns `false` if there is nothing left. Each step runs only once, so accept as much as you can.
+>>> code
+struct History {
+    steps: Vec<Box<dyn FnOnce(&mut String)>>,
+}
+
+impl History {
+    fn new() -> Self {
+        History { steps: Vec::new() }
+    }
+    // fn push(&mut self, …)
+    // fn undo(&mut self, text: &mut String) -> bool
+}
+
+fn main() {
+}
+>>> tests
+#[test] fn undoes_the_newest_first() { let mut h = History::new(); let mut t = String::from("abc"); h.push(|t: &mut String| { t.push('1'); }); h.push(|t: &mut String| { t.push('2'); }); assert!(h.undo(&mut t)); assert!(h.undo(&mut t)); assert_eq!(t, "abc21"); }
+#[test] fn nothing_left() { let mut t = String::new(); assert!(!History::new().undo(&mut t)); }
+#[test] fn a_step_may_give_things_away() { let mut h = History::new(); let old = String::from("before"); h.push(move |t: &mut String| *t = old); let mut t = String::from("after"); h.undo(&mut t); assert_eq!(t, "before"); }
+>>> hints
+- `fn push(&mut self, step: impl FnOnce(&mut String) + 'static)`. The `'static` says that it holds no short-lived borrows, since it is going to be stored.
+- `self.steps.pop()` gives an `Option`. `match` or `if let` it, then call `step(text)`.
+>>> solution
+struct History {
+    steps: Vec<Box<dyn FnOnce(&mut String)>>,
+}
+
+impl History {
+    fn new() -> Self {
+        History { steps: Vec::new() }
+    }
+    fn push(&mut self, step: impl FnOnce(&mut String) + 'static) {
+        self.steps.push(Box::new(step));
+    }
+    fn undo(&mut self, text: &mut String) -> bool {
+        match self.steps.pop() {
+            Some(step) => {
+                step(text);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+fn main() {
+}
+>>> why
+Every closure has a different type and size, so a list of them needs `Box<dyn …>`. You have just combined four chapters in ten lines.
+
+=== it-3 | Work that waits
+goal: Understand what an iterator does, and when it does it.
+--- say
+An **iterator** hands out one thing at a time. The whole idea is one method: `next()` returns `Some(item)`, and `None` when it's finished. A `for` loop just calls `next` for you.
+
+*Adaptors* such as `map` and `filter` wrap one iterator in another. And then… nothing happens.
+--- predict | lazy
+fn main() {
+    let v = vec![1, 2, 3];
+    v.iter().map(|x| println!("saw {x}"));
+    println!("done");
+}
+?? What does this print?
+* done
+- saw 1 ⏎ saw 2 ⏎ saw 3 ⏎ done :: That's what most people expect. But nobody ever asked the iterator for an item.
+>>> why
+Adaptors are **lazy**. `map` builds a plan and does no work. Something at the end must *pull*: a `for` loop, `collect`, `sum`, `count`. The compiler even warns you here that the iterator goes unused.
+--- scene | pull
+Pull items out at the bottom, and watch each one travel through the stages.
+--- say
+Each item goes through all the stages before the next one starts. So there are no lists in between, and if you stop early, the rest is never computed. That even makes endless sources usable.
+--- predict | lazy
+fn main() {
+    let r: Vec<u32> = (1..)
+        .map(|n| n * n)
+        .filter(|n| n % 2 == 0)
+        .take(3)
+        .collect();
+    println!("{r:?}");
+}
+?? `(1..)` never ends. What happens?
+* [4, 16, 36]
+- It runs forever :: `take(3)` stops asking after three, so nobody asks `(1..)` for more.
+- [1, 4, 9] :: The odd squares were filtered out.
+>>> why
+`collect` asks `take`, `take` asks `filter`, `filter` asks `map`, and `map` asks the range. After three items, `take` answers `None`, and it is over.
+--- say
+# Three ways to start
+- `v.iter()` lends each item: `&T`
+- `v.iter_mut()` lends each one exclusively: `&mut T`
+- `v.into_iter()` gives them away: `T`
+--- verdict | lazy
+fn main() {
+    let names = vec![String::from("a"), String::from("b")];
+    let loud: Vec<String> = names.into_iter().map(|n| n + "!").collect();
+    println!("{loud:?} {names:?}");
+}
+= E0382
+>>> why
+`into_iter` used up `names`. That made it possible to reuse each `String` instead of copying it. If you need the original as well, use `iter()` and build new strings.
+--- task | lazy | The first big one
+Find the first number in the endless sequence 1, 2, 4, 8, … that is greater than `limit`. Write it as one chain. `std::iter::successors(Some(1u64), |n| Some(n * 2))` gives you the sequence.
+>>> code
+fn first_over(limit: u64) -> u64 {
+    0
+}
+
+fn main() {
+    println!("{}", first_over(1000));
+}
+>>> tests
+#[test] fn over_a_thousand() { assert_eq!(first_over(1000), 1024); }
+#[test] fn exactly_a_power_is_not_over() { assert_eq!(first_over(1024), 2048); }
+#[test] fn zero() { assert_eq!(first_over(0), 1); }
+>>> hints
+- `.find(|n| *n > limit)` pulls until something fits, and gives an `Option`.
+- The sequence never ends, so there's always a match. This is a fair place for `.unwrap()`, or better, `.expect("the sequence is endless")`.
+>>> solution
+fn first_over(limit: u64) -> u64 {
+    std::iter::successors(Some(1u64), |n| Some(n * 2))
+        .find(|n| *n > limit)
+        .expect("the sequence is endless")
+}
+
+fn main() {
+    println!("{}", first_over(1000));
+}
+
+=== it-4 | Pipelines
+goal: Say what you want instead of how to loop.
+--- say
+A dozen adaptors cover nearly everything. You choose one by asking what should change:
+
+- **each item**: `map`
+- **which items**: `filter`, `take`, `skip`, `take_while`
+- **both at once**: `filter_map`
+- **one becomes many**: `flat_map`
+- **alongside something**: `enumerate`, `zip`, `chain`, `windows`
+- **down to one value**: `sum`, `count`, `max`, `any`, `all`, `fold`
+- **into a collection**: `collect`
+--- code
+use std::collections::HashMap;
+
+fn main() {
+    let log = "ok 12\nfail 7\nok 30\nnoise\nfail 9";
+    let slowest = log
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .filter(|(state, _)| *state == "ok")
+        .filter_map(|(_, ms)| ms.parse::<u32>().ok())
+        .max();
+    println!("{slowest:?}");
+
+    // collect builds whatever type you ask for
+    let lengths: HashMap<&str, usize> = ["cap", "stem"].iter().map(|w| (*w, w.len())).collect();
+    println!("{}", lengths["stem"]);
+}
+--- predict | adapt
+fn main() {
+    let v = [3, 1, 4, 1, 5];
+    let ups = v.windows(2).filter(|w| w[1] > w[0]).count();
+    println!("{ups}");
+}
+?? `windows(2)` gives every pair of neighbours. What does this print?
+* 2
+- 3 :: Go through the pairs: 3 1, 1 4, 4 1, 1 5.
+- 4 :: That's the number of pairs, not of those that go up.
+>>> why
+From 1 to 4 and from 1 to 5. No index arithmetic, so no way to be off by one.
+--- predict | adapt
+fn main() {
+    let words = ["ab", "c"];
+    let s: String = words.iter().flat_map(|w| w.chars()).rev().collect();
+    println!("{s}");
+}
+?? What does this print?
+* cba
+- c ab :: `flat_map` made one stream of letters, and that is what got reversed.
+- bac :: The whole stream is reversed, not each word.
+>>> why
+Many small sequences became one. And `collect` can build a `String` from `char`s just as well as a `Vec`.
+--- order | adapt
+Get the names of adults, in capitals, separated by commas.
+???
+fn main() {
+    let people = [("ann", 34), ("bo", 9), ("cy", 51)];
+    let names: Vec<String> = people
+        .iter()
+        .filter(|(_, age)| *age >= 18)
+        .map(|(name, _)| name.to_uppercase())
+        .collect();
+    println!("{}", names.join(", "));
+}
+>>> decoys
+        .map(|(_, age)| *age >= 18)
+>>> why
+Throw away first and transform afterwards. Then you do no work on items that won't stay.
+--- say
+Does this cost speed? No. The compiler melts the chain into one loop, often *better* than a loop by hand, because it can leave out the bounds checks. A loop is still right when you do several things at once, or when the chain needs a comment to be understood.
+--- task | adapt | Best student
+Each line looks like `name: 7, 9, 10`. Return the name with the highest average, or `None` for empty text. Ignore lines that don't fit, and numbers that can't be read. Someone without any readable numbers doesn't count.
+>>> code
+fn best(text: &str) -> Option<&str> {
+    None
+}
+
+fn main() {
+    println!("{:?}", best("Ann: 7, 9\nBo: 10, 9\nCy: 2"));
+}
+>>> tests
+#[test] fn highest_average() { assert_eq!(best("Ann: 7, 9\nBo: 10, 9\nCy: 2"), Some("Bo")); }
+#[test] fn average_not_sum() { assert_eq!(best("Ann: 5, 5, 5, 5\nBo: 9"), Some("Bo")); }
+#[test] fn ignores_noise() { assert_eq!(best("hello\nAnn: x, 4\nBo:"), Some("Ann")); }
+#[test] fn nobody() { assert_eq!(best(""), None); }
+>>> hints
+- Build it in two steps: a function that turns one line into `Option<(&str, f64)>`, then `lines().filter_map(…)`.
+- For the numbers: `scores.split(',').filter_map(|s| s.trim().parse().ok())`, collected into a `Vec<f64>`.
+- Floats have no total order, so use `max_by(|a, b| a.1.total_cmp(&b.1))`.
+>>> solution
+fn average(line: &str) -> Option<(&str, f64)> {
+    let (name, scores) = line.split_once(':')?;
+    let scores: Vec<f64> = scores.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+    if scores.is_empty() {
+        return None;
+    }
+    Some((name.trim(), scores.iter().sum::<f64>() / scores.len() as f64))
+}
+
+fn best(text: &str) -> Option<&str> {
+    text.lines()
+        .filter_map(average)
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(name, _)| name)
+}
+
+fn main() {
+    println!("{:?}", best("Ann: 7, 9\nBo: 10, 9\nCy: 2"));
+}
+>>> why
+Splitting off `average` made both halves easy to read. Good pipelines are short, with well-named functions inside.
+
+=== it-5 | An iterator of your own
+goal: Make your own type work with `for` and every adaptor.
+--- say
+Implement `next`, and you get about seventy other methods free of charge.
+--- code
+struct Countdown(u32);
+
+impl Iterator for Countdown {
+    type Item = u32;
+    fn next(&mut self) -> Option<u32> {
+        if self.0 == 0 {
+            return None;
+        }
+        self.0 -= 1;
+        Some(self.0 + 1)
+    }
+}
+
+fn main() {
+    for n in Countdown(3) {
+        println!("{n}");
+    }
+    let odd: u32 = Countdown(10).filter(|n| n % 2 == 1).sum();
+    println!("{odd}");
+}
+--- predict | iterimpl
+struct Fib { a: u64, b: u64 }
+
+impl Iterator for Fib {
+    type Item = u64;
+    fn next(&mut self) -> Option<u64> {
+        let now = self.a;
+        self.a = self.b;
+        self.b += now;
+        Some(now)
+    }
+}
+
+fn main() {
+    let v: Vec<u64> = Fib { a: 0, b: 1 }.skip(3).take(4).collect();
+    println!("{v:?}");
+}
+?? The sequence is 0, 1, 1, 2, 3, 5, 8, … What does this print?
+* [2, 3, 5, 8]
+- [3, 4, 5, 6] :: `skip` skips items, it doesn't change them.
+- It never ends :: `next` always gives `Some`, but `take(4)` stops asking.
+>>> why
+It never returns `None`, and that is fine. Whoever uses it decides where to stop.
+--- say
+A `for` loop accepts anything that can be *turned into* an iterator: the trait `IntoIterator`. Implement it for `&YourType`, and `for x in &thing` works too. Often you can simply hand over the iterator of a field inside.
+--- code
+struct Playlist { songs: Vec<String> }
+
+impl<'a> IntoIterator for &'a Playlist {
+    type Item = &'a String;
+    type IntoIter = std::slice::Iter<'a, String>;
+    fn into_iter(self) -> Self::IntoIter { self.songs.iter() }
+}
+
+fn main() {
+    let p = Playlist { songs: vec!["Rust Never Sleeps".into(), "Iron".into()] };
+    for s in &p {
+        println!("{s}");
+    }
+}
+--- predict | iterimpl
+?? What does `next` need to remember between two calls?
+* Whatever its struct keeps in its fields
+- Nothing, every call starts over :: Then it would give the first item for ever.
+- The collection has to remember it :: Collections know nothing about who is walking through them. That is why there can be several at once.
+>>> why
+An iterator is a bookmark. That's why `next` takes `&mut self`.
+--- task | iterimpl | Runs
+Write an iterator over a slice that yields each run of equal neighbours as `(value, length)`. `[7, 7, 1]` gives `(7, 2)`, then `(1, 1)`.
+>>> code
+struct Runs<'a> {
+    rest: &'a [i32],
+}
+
+impl<'a> Iterator for Runs<'a> {
+    type Item = (i32, usize);
+    fn next(&mut self) -> Option<Self::Item> {
+        None
+    }
+}
+
+fn main() {
+    for r in (Runs { rest: &[7, 7, 1] }) {
+        println!("{r:?}");
+    }
+}
+>>> tests
+fn runs(v: &[i32]) -> Vec<(i32, usize)> { Runs { rest: v }.collect() }
+#[test] fn two_runs() { assert_eq!(runs(&[7, 7, 1]), [(7, 2), (1, 1)]); }
+#[test] fn the_same_value_again() { assert_eq!(runs(&[1, 2, 2, 1]), [(1, 1), (2, 2), (1, 1)]); }
+#[test] fn empty() { assert_eq!(runs(&[]), []); }
+#[test] fn one_long_run() { assert_eq!(runs(&[4; 100]), [(4, 100)]); }
+>>> hints
+- `let first = *self.rest.first()?;` leaves with `None` when nothing remains.
+- Count: `self.rest.iter().take_while(|x| **x == first).count()`
+- Then move the bookmark: `self.rest = &self.rest[n..];`
+>>> solution
+struct Runs<'a> {
+    rest: &'a [i32],
+}
+
+impl<'a> Iterator for Runs<'a> {
+    type Item = (i32, usize);
+    fn next(&mut self) -> Option<Self::Item> {
+        let first = *self.rest.first()?;
+        let n = self.rest.iter().take_while(|x| **x == first).count();
+        self.rest = &self.rest[n..];
+        Some((first, n))
+    }
+}
+
+fn main() {
+    for r in (Runs { rest: &[7, 7, 1] }) {
+        println!("{r:?}");
+    }
+}
+>>> why
+This is run-length encoding, the heart of several image formats, and it reads like its own description.
