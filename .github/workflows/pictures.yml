@@ -1,0 +1,27 @@
+name: Pictures
+on: {push: {branches: [pictures]}}
+permissions: {contents: read}
+jobs:
+  shots:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - uses: actions/cache@v4
+        with: {path: "build\n~/.gradle/caches\n~/.gradle/wrapper", key: "p1-${{ hashFiles('toolchain/**','course/**','lens/src/**') }}"}
+      - run: |
+          rustup toolchain install $(cat toolchain/RUST_VERSION) --profile minimal --target x86_64-linux-android; rustup default $(cat toolchain/RUST_VERSION)
+          JAVA_HOME=$JAVA_HOME_21_X64 ./build.sh x86_64 --debug
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules; sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
+          export JAVA_HOME=$JAVA_HOME_21_X64 PATH=$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH
+          yes | sdkmanager "emulator" "system-images;android-34;default;x86_64" >/dev/null
+          echo no | avdmanager create avd -n u -k "system-images;android-34;default;x86_64" -d pixel_6 -f
+          d=$(find ~ -type d -name u.avd | head -1); printf 'hw.lcd.width=1080\nhw.lcd.height=2280\nhw.lcd.density=420\nhw.ramSize=4096\ndisk.dataPartition.size=6G\nhw.mainKeys=no\nhw.keyboard=yes\n' >> $d/config.ini
+          (emulator -avd u -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 -cores 4 > emu.log 2>&1 &)
+          adb wait-for-device; timeout 300 sh -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done' || { cat emu.log; exit 1; }
+          python3 shots/shots.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: shots, path: "shots/out", if-no-files-found: ignore}
